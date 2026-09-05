@@ -93,6 +93,16 @@ clone_otp() {
     local original_dir="${SOURCES_DIR}/otp-original"
 
     if [[ -d "${original_dir}" ]]; then
+        if ! git -C "${original_dir}" rev-parse --verify --quiet "refs/tags/${tag}^{commit}" > /dev/null; then
+            log "Fetching OTP ${tag}..."
+            run git -C "${original_dir}" fetch --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
+        fi
+
+        if [[ "$(git -C "${original_dir}" rev-parse HEAD)" != "$(git -C "${original_dir}" rev-parse "refs/tags/${tag}^{commit}")" ]]; then
+            log "Checking out OTP ${tag}..."
+            run git -C "${original_dir}" checkout --quiet --detach "${tag}"
+        fi
+
         log "OTP source already cloned at ${original_dir}"
         return
     fi
