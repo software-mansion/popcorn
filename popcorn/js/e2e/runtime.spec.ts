@@ -520,11 +520,33 @@ test.describe("boot", () => {
   }
 
   test("errors", async ({ createOtp, page }) => {
+    let tarRequested!: () => void;
+    let releaseTar!: () => void;
+    const tarHit = new Promise<void>((resolve) => (tarRequested = resolve));
+    const tarGate = new Promise<void>((resolve) => (releaseTar = resolve));
+    const tarPattern = /\.tar(\?|$)/;
+    await page.route(tarPattern, async (route) => {
+      tarRequested();
+      await tarGate;
+      return route.continue();
+    });
     const timedOut = await createOtp();
-    expect(await timedOut.tryBoot({ timeoutsMs: { boot: 0 } })).toEqual({
+    let settled = false;
+    const bootPromise = timedOut
+      .tryBoot({ timeoutsMs: { boot: 0 } })
+      .finally(() => {
+        settled = true;
+      });
+    await tarHit;
+    await page.waitForTimeout(100);
+    expect(settled).toBe(false);
+    releaseTar();
+    const timedOutBoot = await bootPromise;
+    expect(timedOutBoot).toEqual({
       ok: false,
       error: { t: "timeout", data: { operation: "init", timeoutMs: 0 } },
     });
+    await page.unroute(tarPattern);
 
     const missing = await createOtp();
     const missingBoot = await missing.tryBoot({

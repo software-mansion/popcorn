@@ -159,14 +159,14 @@ test("throwing APIs", async ({ page }) => {
       const closedStdin = await failure(() => popcorn.writeStdin("x"));
       const closedResize = await failure(() => popcorn.resizeTty(80, 24));
       const timedOut = new window.Popcorn({
-        workerUrl: "/fault-worker.mjs",
+        workerUrl: "/fault-worker.mjs?hang=boot",
         timeoutsMs: { boot: 0 },
       });
       const bootFailure = await failure(() => timedOut.boot());
       timedOut.deinit();
       const initFailure = await failure(() =>
         window.Popcorn.init({
-          workerUrl: "/fault-worker.mjs",
+          workerUrl: "/fault-worker.mjs?hang=boot",
           timeoutsMs: { boot: 0 },
         }),
       );

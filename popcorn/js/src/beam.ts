@@ -63,7 +63,6 @@ type BeamState = {
 
 export type Beam = {
   boot: Promise<Result<null>>;
-  vmReady: Promise<void>;
   send: (message: BeamSendPayload) => Result<null>;
   writeStdin: (chunk: Uint8Array) => void;
   resizeTty: (columns: number, rows: number) => void;
@@ -71,10 +70,8 @@ export type Beam = {
 
 export function start(options: BeamBootOptions): Beam {
   const state: BeamState = { module: null, isVmReady: false };
-  const vm = trackVmReady(state);
   return {
-    boot: boot(options, state, vm),
-    vmReady: vm.vmReady,
+    boot: boot(options, state),
     send: (message) => send(state.isVmReady ? state.module : null, message),
     writeStdin: (chunk) => writeStdin(state.module, chunk),
     resizeTty: (columns, rows) => resizeTty(state.module, columns, rows),
@@ -84,7 +81,6 @@ export function start(options: BeamBootOptions): Beam {
 async function boot(
   opts: BeamBootOptions,
   state: BeamState,
-  vm: ReturnType<typeof trackVmReady>,
 ): Promise<Result<null>> {
   const {
     otpAssetsRoot,
@@ -95,6 +91,8 @@ async function boot(
     noshell,
     createModule,
     emit,
+    onAssetsReady,
+    onVmReady,
   } = opts;
   const { emulatorArgs, threadPoolSize } = applyDefaults(rawEmulatorArgs ?? []);
   try {
@@ -103,9 +101,10 @@ async function boot(
     if (!loaded.ok) {
       return { ok: false, error: loaded.error };
     }
+    onAssetsReady();
 
     const { fsData, wasm } = loaded;
-    const { vmReady, handleVmReady } = vm;
+    const { vmReady, handleVmReady } = trackVmReady(state, onVmReady);
     const { bootReady, handleBootReady } = trackBootReady();
 
     const runtimeEnv = {
@@ -194,7 +193,7 @@ async function boot(
 
 type BeamMessage = NonNullable<ReturnType<typeof deserializeBridgeMessage>>;
 
-function trackVmReady(state: BeamState) {
+function trackVmReady(state: BeamState, onVmReady: () => void) {
   let resolve = () => {};
   const vmReady = new Promise<void>((r) => {
     resolve = r;
@@ -203,6 +202,7 @@ function trackVmReady(state: BeamState) {
   const handleVmReady = (event: BeamMessage): boolean => {
     if (!isBridgeMarker(event, "vm_ready")) return false;
     state.isVmReady = true;
+    onVmReady();
     resolve();
     return true;
   };

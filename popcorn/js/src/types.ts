@@ -101,6 +101,8 @@ export type BeamBootOptions = {
   createModule: CreateModuleFn<EmscriptenModule>;
   wasmUrl: string;
   emit: (event: BeamEvent) => void;
+  onAssetsReady: () => void;
+  onVmReady: () => void;
 };
 
 export type BeamEvent =
