@@ -6,6 +6,7 @@ import type {
   BeamBootOptions,
   BeamSendPayload,
   BeamTarget,
+  CreateModuleFn,
   EmscriptenModule,
   OtpErrorPayload,
 } from "./types";
@@ -89,7 +90,6 @@ async function boot(
     env,
     ttySize,
     noshell,
-    createModule,
     emit,
     onAssetsReady,
     onVmReady,
@@ -97,13 +97,13 @@ async function boot(
   const { emulatorArgs, threadPoolSize } = applyDefaults(rawEmulatorArgs ?? []);
   try {
     const assets = new Assets(opts.crossOriginStorage, opts.extensionPort);
-    const loaded = await loadAssets(otpAssetsRoot, opts.wasmUrl, assets);
+    const loaded = await loadAssets(otpAssetsRoot, opts.vmAssetsRoot, assets);
     if (!loaded.ok) {
       return { ok: false, error: loaded.error };
     }
     onAssetsReady();
 
-    const { fsData, wasm } = loaded;
+    const { fsData, wasm, createModule } = loaded;
     const { vmReady, handleVmReady } = trackVmReady(state, onVmReady);
     const { bootReady, handleBootReady } = trackBootReady();
 
@@ -379,7 +379,7 @@ type BeamManifest = {
   entrypoint: string | null;
   apps: Record<string, { bundle: string }>;
   bundles: Record<string, { tar: string; sha256?: string }>;
-  vm?: { sha256?: string };
+  vm: { script: string; wasm: string; sha256?: string };
 };
 
 type LoadedFsData = {
@@ -393,6 +393,7 @@ type LoadedAssets =
       ok: true;
       fsData: LoadedFsData;
       wasm: Awaited<ReturnType<Assets["wasm"]>>;
+      createModule: CreateModuleFn<EmscriptenModule>;
     }
   | { ok: false; error: PopcornError };
 
@@ -403,7 +404,7 @@ type InitFsArgs = {
 
 async function loadAssets(
   assetsRoot: string,
-  wasmUrl: string,
+  vmAssetsRoot: string,
   assets: Assets,
 ): Promise<LoadedAssets> {
   const manifestUrl = resolveAssetsPath(assetsRoot, MANIFEST_NAME);
@@ -452,9 +453,13 @@ async function loadAssets(
     ),
   );
 
-  const [loadedTarballs, wasm] = await Promise.all([
+  // Pthread scripts must load from the VM worker's origin.
+  const wasmUrl = resolveAssetsPath(vmAssetsRoot, manifest.vm.wasm);
+  const scriptUrl = resolveAssetsPath(vmAssetsRoot, manifest.vm.script);
+  const [loadedTarballs, wasm, createModule] = await Promise.all([
     loadTarballs,
-    assets.wasm(wasmUrl, manifest.vm?.sha256),
+    assets.wasm(wasmUrl, manifest.vm.sha256),
+    loadModule(scriptUrl),
   ]);
 
   const tarballs: Uint8Array[] = [];
@@ -470,7 +475,14 @@ async function loadAssets(
     ok: true,
     fsData: { appNames, entrypoint: manifest.entrypoint ?? null, tarballs },
     wasm,
+    createModule,
   };
+}
+
+async function loadModule(url: string): Promise<CreateModuleFn<EmscriptenModule>> {
+  const module: { default: CreateModuleFn<EmscriptenModule> } =
+    await import(/* @vite-ignore */ url);
+  return module.default;
 }
 
 function initFs({ module, fsData }: InitFsArgs): void {
