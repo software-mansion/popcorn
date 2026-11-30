@@ -41,10 +41,11 @@ async function dispatch(event: MessageEvent<unknown>): Promise<void> {
         createModule,
         wasmUrl,
         emit: toMain,
+        onAssetsReady: () =>
+          toMain({ type: "popcorn:boot-assets-ready", payload: {} }),
+        onVmReady: () =>
+          toMain({ type: "popcorn:boot-vm-ready", payload: {} }),
       });
-      void instance.vmReady.then(() =>
-        toMain({ type: "popcorn:boot-vm-ready", payload: {} }),
-      );
       const result = await instance.boot;
       if (!result.ok) {
         toMain({

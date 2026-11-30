@@ -77,7 +77,7 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
   };
   timeoutsMs?: {
     /**
-     * Maximum wait for the VM bridge.
+     * Maximum wait for the VM bridge after assets finish downloading.
      *
      * Defaults to 10 000 ms.
      */
@@ -271,6 +271,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     const data = readWorkerEvent(event.data);
 
     switch (data.type) {
+      case "popcorn:boot-assets-ready":
       case "popcorn:boot-vm-ready":
       case "popcorn:boot-end":
       case "popcorn:boot-fail":
@@ -413,6 +414,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
     return await new Promise<Popcorn<Output>>((resolve, reject) => {
       const timeoutsMs = { ...DEFAULT_TIMEOUTS_MS, ...this.opts.timeoutsMs };
+      let timer: ReturnType<typeof setTimeout> | undefined;
 
       const settle = (result: Result<Popcorn<Output>>) => {
         if (this.settleBoot === null) return;
@@ -426,24 +428,28 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       };
       this.settleBoot = settle;
 
-      const startPhase = (timeoutMs: number) =>
-        setTimeout(() => {
+      const startPhase = (timeoutMs: number) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
           const error = err("timeout", { operation: "init", timeoutMs });
           settle({ ok: false, error });
         }, timeoutMs);
+      };
 
-      // The VM phase covers module instantiation and bridge readiness; the
-      // app phase covers the entrypoint's application tree, which runs
-      // arbitrary user startup code and can be much slower.
-      let timer = startPhase(timeoutsMs.boot);
-
+      // Asset downloads have no timeout and rely on fetch/browser network
+      // errors. Once assets are loaded, the VM phase covers module
+      // instantiation and bridge readiness; the app phase covers the
+      // entrypoint's application tree, which runs arbitrary user startup
+      // code and can be much slower.
       const onBootMessage = (event: MessageEvent<unknown>) => {
         const data = readWorkerEvent(event.data);
 
         switch (data.type) {
+          case "popcorn:boot-assets-ready":
+            startPhase(timeoutsMs.boot);
+            break;
           case "popcorn:boot-vm-ready":
-            clearTimeout(timer);
-            timer = startPhase(timeoutsMs.appStartup);
+            startPhase(timeoutsMs.appStartup);
             break;
           case "popcorn:boot-end":
             this.state = { status: "booted" };
