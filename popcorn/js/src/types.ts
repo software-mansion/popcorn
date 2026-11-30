@@ -1,4 +1,4 @@
-type CreateModuleFn<Mod> = (overrides?: Partial<Mod>) => Promise<Mod>;
+export type CreateModuleFn<Mod> = (overrides?: Partial<Mod>) => Promise<Mod>;
 
 /**
  * A value exchanged with BEAM. Containers convert their contents recursively.
@@ -80,6 +80,7 @@ export type BeamSendPayload = {
 
 export type BeamBootOptions = {
   otpAssetsRoot: string;
+  vmAssetsRoot: string;
   /** Set to `false` to skip Cross-Origin Storage. */
   crossOriginStorage?: boolean;
   /** Temporary transport for page-only COS extensions. */
@@ -98,8 +99,6 @@ export type BeamBootOptions = {
   maxMemoryBytes: number;
   ttySize: TtySize;
   noshell: boolean;
-  createModule: CreateModuleFn<EmscriptenModule>;
-  wasmUrl: string;
   emit: (event: BeamEvent) => void;
   onAssetsReady: () => void;
   onVmReady: () => void;

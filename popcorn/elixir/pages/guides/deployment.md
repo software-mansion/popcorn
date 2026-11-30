@@ -18,46 +18,24 @@ In development, both `mix popcorn.dev` and the Vite plugin set them.
 1. Serve `.wasm` files with `Content-Type: application/wasm`.
 2. Set `Content-Encoding: gzip` or `Content-Encoding: br` to serve compressed assets. Popcorn generates them automatically. `br` is Brotli compression and works better than Gzip. Compression level is configurable in the packager. Set `Vary: Accept-Encoding` when selecting a representation.
 
-## Caching
+## Configure caching
 
-Most of the packager's output has a SHA-256 hash of its contents in its
-filename, so a new version gets a new name. Browsers can cache these files for
-good, and the few files that name them tell browsers which ones are current.
-
-### Hashed files
-
-- `otp/lib/stdlib.<hash>.tar`, `otp/lib/app.<hash>.tar` and
-  `otp/lib/deps.<hash>.tar`: the archives of the selected Erlang/Elixir
-  built-ins, your code, and your dependencies. Tree-shaking runs on all
-  applications, so a change in your app may include or drop a module from a
-  standard library and change its hash too.
-- `beam.<hash>.wasm`: the VM.
-- `beam.emu.<hash>.mjs`: the script that loads the VM. Each of the VM's threads
-  loads it in a worker of its own, so unless it's cached, the browser
-  revalidates it once for each thread, one request after another.
-
-Serve them with:
+Packaged archives (`stdlib`, `deps`, `app`) and VM assets (`beam.wasm`, `beam.emu.mjs`) include a SHA-256 content hash in their filenames. Serve them with:
 
 ```http
 Cache-Control: public, max-age=31536000, immutable
 ```
 
-Browsers then don't request them again until their names change.
+Tree-shaking runs across all applications, so changes in your app may also change the `stdlib` archive hash.
 
-### Other files
-
-`otp/manifest.json` names the archives, and `worker.mjs` names the VM's script,
-which names the VM. They and the rest of the output, like `index.mjs`, keep
-their names, so serve them with:
+Unhashed files keep their names across builds. Currently that's the asset manifest and entrypoints for JS and WebWorkers.
+`otp/manifest.json` points to the current hashed assets. Serve them with:
 
 ```http
 Cache-Control: no-cache
 ```
 
-It makes browsers always verify that their cache is up-to-date.
-
-The [sample nginx config](#sample-nginx-config-for-hosting-popcorn-applications)
-below sets both headers.
+The [sample nginx config](#sample-nginx-config-for-hosting-popcorn-applications) below sets both headers.
 
 ## Avoid transforming the output
 
@@ -114,7 +92,7 @@ http {
         gzip_vary on;
         gzip_proxied any;
 
-        location ~ \.(wasm|mjs|tar|boot|json)$ {
+        location ~ \.(wasm|mjs|tar|json)$ {
             types {
                 application/wasm wasm;
                 application/javascript mjs;

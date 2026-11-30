@@ -295,8 +295,8 @@ defmodule Popcorn.Packager do
            |> configure_kernel(distribution),
          {:ok, staged_apps, treeshake_report} <-
            maybe_treeshake(staged_apps, treeshake, distribution, out_dir),
-         {:ok, boot_path} <- create_boot(out_dir, staged_apps) do
-      vm_version = manifest.version
+         {:ok, boot_path} <- create_boot(out_dir, staged_apps),
+         {:ok, vm} <- pack_vm(Path.join(runtimes_dir, variant), out_dir, manifest.version) do
       toolchain = Map.take(toolchain, ~w(otp elixir)a)
 
       File.mkdir_p!(out_dir)
@@ -342,10 +342,7 @@ defmodule Popcorn.Packager do
         bundles: bundles,
         notes: diagnostics,
         toolchain: toolchain,
-        vm: %{
-          version: vm_version,
-          sha256: sha256_file(Path.join([runtimes_dir, variant, "beam.wasm"]))
-        }
+        vm: vm
       }
 
       File.write!(manifest_path, JSON.encode!(manifest))
@@ -358,6 +355,7 @@ defmodule Popcorn.Packager do
         tarPaths: tar_paths,
         apps: packed_apps,
         bundles: bundles,
+        vm: vm,
         notes: diagnostics,
         toolchain: toolchain,
         treeshake: treeshake_report
@@ -367,14 +365,39 @@ defmodule Popcorn.Packager do
     end
   end
 
-  defp install_output(report, static_dir, out_dir, brotli_effort) do
-    variant_dir = Path.join([static_dir, "runtimes", report.runtimeVariant])
+  defp pack_vm(runtime_dir, out_dir, version) do
+    vm_dir = Path.join(out_dir, "vm")
+    File.mkdir_p!(vm_dir)
+    files = Enum.map(@runtime_files, &{&1, Path.join(runtime_dir, &1)})
 
+    with :ok <- copy_assets(files, vm_dir) do
+      {script, _hash} = rename_with_content_hash(Path.join(vm_dir, "beam.emu.mjs"))
+      {wasm, hash} = rename_with_content_hash(Path.join(vm_dir, "beam.wasm"))
+
+      vm = %{
+        version: version,
+        sha256: hash,
+        wasm: Path.join("vm", wasm),
+        script: Path.join("vm", script)
+      }
+
+      {:ok, vm}
+    end
+  end
+
+  defp install_output(report, static_dir, out_dir, brotli_effort) do
+    packed_dir = Path.dirname(report.manifestPath)
     js_files = Enum.map(~w(index.mjs worker.mjs), &{&1, Path.join(static_dir, &1)})
-    vm_files = Enum.map(@runtime_files, &{&1, Path.join(variant_dir, &1)})
+
+    vm_files =
+      Enum.map([report.vm.script, report.vm.wasm], fn path ->
+        {Path.join("otp", path), Path.join(packed_dir, path)}
+      end)
+
+    File.mkdir_p!(Path.join(out_dir, "otp/vm"))
 
     with :ok <- copy_assets(js_files ++ vm_files, out_dir) do
-      for filename <- ["index.mjs", "worker.mjs" | fingerprint_vm(out_dir)] do
+      for {filename, _source} <- js_files ++ vm_files do
         compress(Path.join(out_dir, filename), brotli_effort)
       end
 
@@ -400,32 +423,6 @@ defmodule Popcorn.Packager do
            tarPaths: tar_paths
        }}
     end
-  end
-
-  defp fingerprint_vm(out_dir) do
-    wasm = fingerprint_referenced!(out_dir, "beam.wasm", ["beam.emu.mjs"])
-    script = fingerprint_referenced!(out_dir, "beam.emu.mjs", ["beam.emu.mjs", "worker.mjs"])
-    [script, wasm]
-  end
-
-  # Like fingerprint/1, but also changes the name in files that refer to it
-  # (referrers). Reference is the name in quotes, optionally prefixed with ./
-  defp fingerprint_referenced!(out_dir, name, referrers) do
-    {new_name, _hash} = fingerprint(Path.join(out_dir, name))
-    pattern = ~r/(["'])(\.\/)?#{Regex.escape(name)}\1/
-
-    for referrer <- referrers do
-      referrer = Path.join(out_dir, if(referrer == name, do: new_name, else: referrer))
-      contents = File.read!(referrer)
-
-      if not Regex.match?(pattern, contents) do
-        raise "#{referrer} has no reference to #{name}"
-      end
-
-      File.write!(referrer, Regex.replace(pattern, contents, "\\g{1}\\g{2}#{new_name}\\g{1}"))
-    end
-
-    new_name
   end
 
   defp copy_assets(files, out_dir) do
@@ -1046,16 +1043,18 @@ defmodule Popcorn.Packager do
     opts = [mtime: 0, atime: 0, ctime: 0, uid: 0, gid: 0]
     :ok = :erl_tar.create(to_charlist(path), entries, opts)
 
-    {name, hash} = fingerprint(path)
+    {name, hash} = rename_with_content_hash(path)
     tar = Path.join("lib", name)
     %{tar: tar, sha256: hash}
   end
 
-  defp fingerprint(path) do
+  defp rename_with_content_hash(path) do
     hash = sha256_file(path)
-    target = Path.rootname(path) <> ".#{hash}" <> Path.extname(path)
+    name = Path.basename(path)
+    name_with_hash = Path.rootname(name) <> ".#{hash}" <> Path.extname(name)
+    target = Path.join(Path.dirname(path), name_with_hash)
     File.rename!(path, target)
-    {Path.basename(target), hash}
+    {name_with_hash, hash}
   end
 
   defp sha256_file(path) do

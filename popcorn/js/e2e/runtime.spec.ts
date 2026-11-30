@@ -38,6 +38,36 @@ test.describe("errors", () => {
 });
 
 test.describe("boot", () => {
+  test("cross-origin assets", async ({ page, otp, baseURL }) => {
+    assert(baseURL !== undefined);
+    const assetsRoot = "https://assets.example.test/otp/";
+    const sourceRoot = new URL("/assets/otp/", baseURL);
+    const requests: string[] = [];
+
+    await page.route(`${assetsRoot}**`, async (route) => {
+      const path = route.request().url().slice(assetsRoot.length);
+      requests.push(path);
+      const response = await route.fetch({ url: new URL(path, sourceRoot).href });
+      await route.fulfill({
+        response,
+        headers: {
+          ...response.headers(),
+          "access-control-allow-origin": "*",
+          "cross-origin-resource-policy": "cross-origin",
+        },
+      });
+    });
+
+    const result = await otp.tryBoot({
+      beam: { otpAssetsRoot: assetsRoot, crossOriginStorage: false },
+    });
+    expect(result).toEqual({ ok: true, data: null });
+    expect(requests).toContain("manifest.json");
+    expect(requests.some((path) => path.endsWith(".tar"))).toBe(true);
+    expect(requests.some((path) => path.endsWith(".wasm"))).toBe(false);
+    expect(requests.some((path) => path.endsWith(".mjs"))).toBe(false);
+  });
+
   test("cached assets", async ({ page, createOtp }) => {
     const cache = await installAssetCache(page);
     const expectedHashes = await assetHashes(page);
@@ -575,6 +605,13 @@ test.describe("boot", () => {
     });
     expect(rejected.errors).toEqual([]);
 
+    const manifestResponse = await page.request.get(FETCH_URL);
+    const manifest = await manifestResponse.json();
+    const vm = {
+      script: `/assets/otp/${manifest.vm.script}`,
+      wasm: `/assets/otp/${manifest.vm.wasm}`,
+    };
+
     for (const kind of ["manifest-entry", "tarball"]) {
       await page.route("**/asset-errors/**", (route) => {
         if (route.request().url().endsWith("manifest.json")) {
@@ -589,6 +626,7 @@ test.describe("boot", () => {
                       compiler: { bundle: "core" },
                     },
               bundles: { core: { tar: "kernel.tar" } },
+              vm,
             },
           });
         }
@@ -609,6 +647,33 @@ test.describe("boot", () => {
           : { kind, url: "/asset-errors/kernel.tar" };
       expect(result).toEqual({ ok: false, error: { t: "asset:load", data } });
       await page.unroute("**/asset-errors/**");
+    }
+
+    for (const file of ["wasm", "script"]) {
+      const missingUrl = new URL(`/asset-errors/missing.${file}`, page.url()).href;
+      await page.route(missingUrl, (route) => route.fulfill({ status: 404 }));
+      await page.route("**/asset-errors/manifest.json", (route) =>
+        route.fulfill({
+          json: {
+            apps: manifest.apps,
+            bundles: {},
+            vm: { ...vm, [file]: missingUrl },
+          },
+        }),
+      );
+      const asset = await createOtp();
+      const result = await asset.tryBoot({
+        beam: { otpAssetsRoot: "/asset-errors/", crossOriginStorage: false },
+      });
+      expect(result).toEqual({
+        ok: false,
+        error: {
+          t: "worker:load",
+          data: { message: expect.stringContaining(missingUrl) },
+        },
+      });
+      await page.unroute("**/asset-errors/manifest.json");
+      await page.unroute(missingUrl);
     }
   });
 

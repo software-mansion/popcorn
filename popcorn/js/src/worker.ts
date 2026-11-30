@@ -1,5 +1,3 @@
-import createModule, { wasmUrl } from "./beam.emu.mjs";
-
 import { start, type Beam } from "./beam";
 import { readMainEvent, toMain } from "./events";
 import { check, unreachable } from "./utils";
@@ -25,11 +23,11 @@ async function dispatch(event: MessageEvent<unknown>): Promise<void> {
     case "popcorn:boot": {
       check(instance === null);
 
+      // The plugin generates this directory after Vite analyzes the worker.
+      const assetsRoot = new URL(/* @vite-ignore */ "./otp/", import.meta.url).href;
       instance = start({
-        otpAssetsRoot:
-          data.payload.otpAssetsRoot ??
-          // The plugin generates this directory after Vite analyzes the worker.
-          new URL(/* @vite-ignore */ "./otp/", import.meta.url).href,
+        otpAssetsRoot: data.payload.otpAssetsRoot ?? assetsRoot,
+        vmAssetsRoot: assetsRoot,
         emulatorArgs: data.payload.emulatorArgs,
         extraArgs: data.payload.extraArgs,
         env: data.payload.env,
@@ -38,8 +36,6 @@ async function dispatch(event: MessageEvent<unknown>): Promise<void> {
         extensionPort: data.payload.extensionPort,
         ttySize: data.payload.ttySize,
         noshell: data.payload.noshell,
-        createModule,
-        wasmUrl,
         emit: toMain,
         onAssetsReady: () =>
           toMain({ type: "popcorn:boot-assets-ready", payload: {} }),
