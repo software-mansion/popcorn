@@ -16,11 +16,15 @@ permissions:
   contents: read
 
 jobs:
-  core:
-    name: core
-    if: inputs.core
+  build:
+    name: ${{ matrix.variant }}
+    if: inputs.core || inputs.crypto
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(inputs.core && inputs.crypto && '["core", "crypto"]' || inputs.core && '["core"]' || '["crypto"]') }}
 
     steps:
       - uses: actions/checkout@v4
@@ -35,25 +39,4 @@ jobs:
           host-otp-version: ${{ steps.toolchain.outputs.otp }}
           otp-tag: ${{ steps.toolchain.outputs.otp-tag }}
           build-mode: release
-          with-crypto: "false"
-
-  crypto:
-    name: crypto
-    if: inputs.crypto
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: "false"
-
-      - id: toolchain
-        uses: ./.github/actions/read-otp-toolchain
-
-      - uses: ./.github/actions/build-otp-wasm
-        with:
-          host-otp-version: ${{ steps.toolchain.outputs.otp }}
-          otp-tag: ${{ steps.toolchain.outputs.otp-tag }}
-          build-mode: release
-          with-crypto: "true"
+          with-crypto: ${{ matrix.variant == 'crypto' }}
