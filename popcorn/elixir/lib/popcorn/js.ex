@@ -58,6 +58,39 @@ defmodule Popcorn.JS do
   `subscribe/1` sends the page's events to a process, which can be the page's own
   `CustomEvent`s or the browser's.
 
+  ### Extensions
+
+  A library that needs the page, like one that opens connections only the page can, can
+  run its JavaScript side with `run/3` as it starts. The function listens to an event that
+  the library emits, and replies with its `send` helper:
+
+  ```elixir
+  # The page's VMs share `window`, so each extension needs an event of its own
+  event = "my_lib:" <> Base.encode16(:rand.bytes(8))
+
+  {:ok, extension} =
+    Popcorn.JS.run(
+      \"""
+      ({event}, {trySend}) => {
+        const listener = ({detail}) => trySend("my_lib_server", {echo: detail});
+        addEventListener(event, listener);
+        return new TrackedValue(listener, () => removeEventListener(event, listener));
+      }
+      \""",
+      %{event: event}
+    )
+
+  Popcorn.JS.emit(event, "hello")
+  ```
+
+  The returned `t:tracked_value/0` ties the listener to the process that keeps it: its
+  cleanup removes the listener when the VM stops, or once the process exits.
+
+  The library can ship the function in its `priv` directory, which the package includes,
+  and read it with `Application.app_dir/2`. `run/3` evaluates it as an expression, so it
+  can't have `import` or `export` statements, and it runs for each VM: state that the
+  page's VMs share belongs on `globalThis`.
+
   ## Outside the browser
 
   Use `available?/0` to check if your code is running natively or in the browser.

@@ -25,8 +25,13 @@ defmodule NotebookVM.MixProject do
     ]
   end
 
+  # Postgres in the page, for the notebooks: popcorn_pglite brings popcorn_tcp,
+  # and their extensions come with the package
   defp deps do
-    [{:popcorn, path: "../../../popcorn/elixir"}]
+    [
+      {:popcorn, path: "../../../popcorn/elixir"},
+      {:popcorn_pglite, path: "../../../extensions/pglite"}
+    ]
   end
 
   defp aliases do

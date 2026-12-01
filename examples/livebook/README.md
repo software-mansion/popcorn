@@ -118,6 +118,23 @@ workspace, so it needs `pnpm install` first.
 - Req requests with the browser's `fetch()` too: Popcorn installs its Req
   adapter once `Mix.install/2` has started Req.
 
+### Postgres in the page
+
+- The notebooks can use Postgres: PGlite, Postgres compiled to WebAssembly,
+  from [popcorn_pglite](../../extensions/pglite), which `notebook_vm/` depends
+  on. The shell loads PGlite from jsDelivr on the first connection. The tab has
+  one database, in memory, which its notebooks share.
+- The VMs have no sockets, so Postgrex connects with gen_tcp's
+  `{tcp_module, popcorn_tcp}` option, `socket_options: [tcp_module:
+  :popcorn_tcp]`, to the host `pglite`. [popcorn_tcp](../../extensions/tcp)
+  carries the connection to the shell, which hands it to PGlite.
+- Both packages run their JavaScript in the shell themselves, as Popcorn
+  extensions, with `Popcorn.JS.run/3`: the shell doesn't import anything.
+- PGlite has a single session, so repos use `pool_size: 1` and `prepare:
+  :unnamed`, migrations `migration_lock: false`, and Oban its
+  `Oban.Notifiers.PG` notifier: see popcorn_pglite's README and
+  `priv/notebooks/oban.livemd`.
+
 ### Opening notebooks from links
 
 - Livebook opens a notebook from a link to `/import?url=<notebook>`. That's
