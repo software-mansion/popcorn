@@ -660,6 +660,37 @@ test.describe("run_js", () => {
   });
 });
 
+test.describe("request", () => {
+  test("replies", async ({ otp }) => {
+    const boot = await otp.tryBoot(
+      evalOpts(`
+          #{<<"ok">> := true, <<"value">> := Subscription} = wasm:request(
+            #{name => subscribe, args => #{name => <<"e2e:request">>, pid => self()}}
+          ),
+          Unknown = wasm:request(#{name => nope, args => #{}}),
+          Timeout = try
+            wasm:request(#{name => nope, args => #{}}, [{timeout, 0}])
+          catch
+            error:request_timeout -> timeout
+          end,
+          ok = wasm:send(#{
+            subscription => element(1, Subscription),
+            unknown => Unknown,
+            timeout => Timeout
+          }).
+        `),
+    );
+    assert(boot.ok);
+
+    expect(await otp.waitForEvent("subscription")).toEqual({
+      // The page's tracked values are handles, as in run_js's results
+      subscription: "__wasm_tracked_value__",
+      unknown: { ok: false, error: "Error: Unknown request: nope" },
+      timeout: "timeout",
+    });
+  });
+});
+
 test.describe("send", () => {
   test("errors", async ({ createOtp }) => {
     const otp = await createOtp();

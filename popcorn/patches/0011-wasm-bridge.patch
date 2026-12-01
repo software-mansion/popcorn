@@ -1180,10 +1180,10 @@ index 3b672dc41a554cf7d5440ccfd94e85bd44b61d35..4e5efb04e7eb04556ff14dc3ba8e0d83
  	    ]},
 diff --git a/erts/preloaded/src/wasm.erl b/erts/preloaded/src/wasm.erl
 new file mode 100644
-index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7945981e2
+index 0000000000000000000000000000000000000000..7ab417395d509185c66a1dd5e943d05e8edb6466
 --- /dev/null
 +++ b/erts/preloaded/src/wasm.erl
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,222 @@
 +%%
 +%% %CopyrightBegin%
 +%%
@@ -1210,8 +1210,8 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +
 +%% on_load/0 is called explicitly from erl_init:start/2; do NOT use the
 +%% -on_load attribute (a preloaded module with one aborts the VM at boot).
-+-export([on_load/0, send/1, run_js/2, run_js/3, await_ready/0, await_ready/1,
-+         bytes/1, keep_alive/1]).
++-export([on_load/0, send/1, run_js/2, run_js/3, request/1, request/2,
++         await_ready/0, await_ready/1, bytes/1, keep_alive/1]).
 +
 +-nifs([send_raw/1, materialize_ref/1, ref_key/1]).
 +
@@ -1234,22 +1234,28 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +
 +-spec run_js(binary(), map(), proplists:proplist()) -> term().
 +run_js(Code, Args, Opts) when is_binary(Code), is_map(Args), is_list(Opts) ->
-+    Timeout = proplists:get_value(timeout, Opts, ?RUN_JS_TIMEOUT),
 +    Return = validate_return(proplists:get_value(return, Opts, value)),
-+    Token = erlang:unique_integer(),
-+    ReplyTo = base64:encode(term_to_binary({self(), Token})),
-+    Envelope = #{type => run_js, code => Code, args => Args,
-+                 reply_to => ReplyTo, return => Return},
-+    ok = send_raw(iolist_to_binary(json:encode(Envelope, fun encode_arg/2))),
-+    Reply = receive
-+                {wasm, {Token, Payload}} -> Payload
-+            after Timeout ->
-+                timeout
-+            end,
-+    ?MODULE:keep_alive(Envelope),
-+    case Reply of
-+        timeout -> error(run_js_timeout);
-+        ReplyPayload -> handle_run_js_reply(ReplyPayload)
++    Request = #{name => run_js,
++                args => #{code => Code, args => Args, return => Return}},
++    case send_request(Request, Opts) of
++        {ok, Reply} -> handle_run_js_reply(Reply);
++        timeout -> error(run_js_timeout)
++    end.
++
++%% Sends Message to JavaScript with an address to reply to, and returns the
++%% reply, which may contain pids and `{'__wasm_tracked_value__', _}` handles,
++%% as run_js/3's result. Popcorn's JavaScript answers the requests
++%% `#{name => Name, args => Args}`: run_js/3 and await_ready/1 are ones, and
++%% so are Popcorn.JS's.
++-spec request(term()) -> term().
++request(Message) ->
++    request(Message, []).
++
++-spec request(term(), proplists:proplist()) -> term().
++request(Message, Opts) when is_list(Opts) ->
++    case send_request(Message, Opts) of
++        {ok, Reply} -> Reply;
++        timeout -> error(request_timeout)
 +    end.
 +
 +-spec await_ready() -> ok.
@@ -1258,21 +1264,27 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +
 +-spec await_ready(proplists:proplist()) -> ok.
 +await_ready(Opts) when is_list(Opts) ->
++    case send_request(#{name => await_ready, args => #{}}, Opts) of
++        {ok, #{<<"ok">> := true}} -> ok;
++        timeout -> error(await_ready_timeout)
++    end.
++
++%% Sends Message with the address that JavaScript's reply comes to, as
++%% {wasm, {Token, Reply}}, and waits for the reply, whose tracked values it
++%% makes handles of
++send_request(Message, Opts) ->
 +    Timeout = proplists:get_value(timeout, Opts, ?RUN_JS_TIMEOUT),
 +    Token = erlang:unique_integer(),
 +    ReplyTo = base64:encode(term_to_binary({self(), Token})),
-+    Envelope = #{type => await_ready, reply_to => ReplyTo},
-+    ok = send_raw(iolist_to_binary(json:encode(Envelope))),
++    Envelope = #{type => request, data => Message, reply_to => ReplyTo},
++    ok = send_raw(iolist_to_binary(json:encode(Envelope, fun encode_arg/2))),
 +    Reply = receive
-+                {wasm, {Token, true}} -> ok
++                {wasm, {Token, Payload}} -> {ok, revive_refs(Payload)}
 +            after Timeout ->
 +                timeout
 +            end,
 +    ?MODULE:keep_alive(Envelope),
-+    case Reply of
-+        timeout -> error(await_ready_timeout);
-+        ok -> ok
-+    end.
++    Reply.
 +
 +%% A binary that JavaScript receives as a Uint8Array, even if it's valid UTF-8,
 +%% which it would otherwise receive as a string
@@ -1290,7 +1302,7 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +validate_return(ref) -> ref.
 +
 +handle_run_js_reply(#{<<"ok">> := true, <<"value">> := Value}) ->
-+    revive_refs(Value);
++    Value;
 +handle_run_js_reply(#{<<"ok">> := true}) ->
 +    null;
 +handle_run_js_reply(#{<<"ok">> := false,

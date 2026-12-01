@@ -23,6 +23,7 @@ defmodule Popcorn.JS.Mock do
 
   def await_ready(_opts), do: :ok
   def run_js(_code, _args, _opts), do: nil
+  def request(_message, _opts), do: %{"ok" => true, "value" => nil}
   def send(_message), do: :ok
   def bytes(binary), do: {:__wasm_bytes__, binary}
 end
@@ -43,6 +44,19 @@ defmodule Popcorn.JS do
   See [Sharing values across languages](values.md) for supported types and conversions.
   Use a `t:tracked_value/0` to keep a JavaScript value's identity, and `bytes/1` to send a
   binary as bytes.
+
+  ## Events
+
+  `emit/2` dispatches a [`CustomEvent`](https://developer.mozilla.org/docs/Web/API/CustomEvent)
+  on the page's `window`, with a message as its `detail`. The page listens with
+  `addEventListener`:
+
+  ```js
+  addEventListener("my_app:saved", ({detail}) => console.log(detail));
+  ```
+
+  `subscribe/1` sends the page's events to a process, which can be the page's own
+  `CustomEvent`s or the browser's.
 
   ## Outside the browser
 
@@ -212,6 +226,92 @@ defmodule Popcorn.JS do
   @spec send(term()) :: :ok
   def send(message) do
     bridge().send(message)
+  end
+
+  @doc """
+  Dispatches a `CustomEvent` named `name` on the page's `window`, with `detail`.
+
+  Doesn't wait for the page's listeners, and works while the VM boots. Events without
+  listeners are lost. See [Events](#module-events).
+
+  ```elixir
+  Popcorn.JS.emit("my_app:saved", %{id: 1})
+  ```
+  """
+  @spec emit(String.t(), term()) :: :ok
+  def emit(name, detail) when is_binary(name) do
+    bridge().send(%{"_popcorn" => %{"t" => "event", "name" => name, "payload" => detail}})
+  end
+
+  @doc """
+  Sends the page's events named `name` to the calling process.
+
+  The process receives `{:wasm, %{"event" => name, "detail" => detail}}` for each one.
+  Events without a `detail`, like the browser's own, have a `nil` one. Subscribing again
+  changes nothing. The subscription ends with `unsubscribe/1`, the process, or the VM:
+  the process keeps it in its dictionary.
+
+  The page listens before `subscribe/1` returns, so before it gets anything the process
+  sends after it, like a message telling the page that the process is ready.
+
+  ```elixir
+  :ok = Popcorn.JS.subscribe("my_app:clicked")
+
+  receive do
+    {:wasm, %{"event" => "my_app:clicked", "detail" => detail}} -> detail
+  end
+  ```
+
+  The page dispatches the events on `window`:
+
+  ```js
+  dispatchEvent(new CustomEvent("my_app:clicked", {detail: {id: 1}}));
+  ```
+  """
+  @spec subscribe(String.t()) :: :ok | {:error, :timeout | {:js, term()}}
+  def subscribe(name) when is_binary(name) do
+    key = subscription_key(name)
+
+    case Process.get(key) do
+      nil ->
+        # A tracked value of the page's listener, which stops with it
+        with {:ok, subscription} <- request("subscribe", %{name: name, pid: self()}, []) do
+          Process.put(key, subscription)
+          :ok
+        end
+
+      _subscription ->
+        :ok
+    end
+  end
+
+  @doc """
+  Ends the calling process's subscription to the page's events named `name`, see
+  `subscribe/1`.
+
+  Events the page dispatched before can still arrive.
+  """
+  @spec unsubscribe(String.t()) :: :ok
+  def unsubscribe(name) when is_binary(name) do
+    case Process.delete(subscription_key(name)) do
+      nil ->
+        :ok
+
+      subscription ->
+        bridge().send(%{"_popcorn" => %{"t" => "unsubscribe", "payload" => subscription}})
+    end
+  end
+
+  defp subscription_key(name), do: {__MODULE__, :subscription, name}
+
+  # A request to Popcorn's JavaScript, which replies without running code
+  defp request(name, args, opts) do
+    case bridge().request(%{name: name, args: args}, opts) do
+      %{"ok" => true, "value" => value} -> {:ok, value}
+      %{"ok" => false, "error" => error} -> {:error, {:js, error}}
+    end
+  catch
+    :error, :request_timeout -> {:error, :timeout}
   end
 
   defp bridge do

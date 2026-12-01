@@ -20,8 +20,8 @@ import type {
   DistTransport,
   OtpErrorPayload,
   Pid,
-  RunJsRequest,
   TtySize,
+  VmRequest,
 } from "./types";
 import { base64ToBytes, check, objectWithKeys, unreachable } from "./utils";
 
@@ -230,12 +230,12 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     | null = null;
   private readonly pendingSends = new Map<string, PendingSend>();
   private readonly pendingCalls = new Map<string, PendingCall>();
-  private readonly readyWaiters: Uint8Array[] = [];
+  /** Resolve once the boot ends, see {@link whenBooted} */
+  private readonly readyWaiters: (() => void)[] = [];
   private callSeq = 0;
   private readonly trackedValues = new Map<number, TrackedEntry>();
   private trackedKeySeq = 0;
   private io = createIoState();
-  private vmReady = false;
 
   /** Calls a GenServer and returns its reply. See {@link tryCall} for a result instead of throwing. */
   public async call(
@@ -274,17 +274,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       case "otp:message":
         this.emit(this.reviveHandles(data.payload));
         return;
-      case "otp:run_js":
-        this.vmReady = true;
-        this.runJs(data.payload).catch((error: unknown) => {
-          check(error instanceof Error);
-          const payload = { ok: false, error: error.toString() };
-          this.sendRunJsReply(data.payload, payload);
-          throw error;
-        });
-        return;
-      case "otp:await-ready":
-        this.handleReadyRequest(data.payload.replyTo);
+      case "otp:request":
+        void this.handleRequest(data.payload);
         return;
       case "otp:tracked-value-delete":
         this.deleteTrackedValue(data.payload);
@@ -686,7 +677,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     }
 
     this.state = { status: "closed", error };
-    this.vmReady = false;
     this.readyWaiters.length = 0;
     for (const resolve of this.pendingSends.values()) {
       resolve({ ok: false, error });
@@ -737,6 +727,13 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         case "dist_node":
           this.handleNodeChange(envelope.payload as string | null);
           return;
+        case "event":
+          this.dispatchPageEvent(envelope);
+          return;
+        case "unsubscribe":
+          check(envelope.payload instanceof AbortController);
+          envelope.payload.abort();
+          return;
         default:
           unreachable();
       }
@@ -767,6 +764,90 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
   private emitDistEvent(event: DistNodeEvent | DistConnectionEvent): void {
     this.distHandler?.(event);
+  }
+
+  /** An event from Popcorn.JS.emit/2, which the page's listeners get. */
+  private dispatchPageEvent(envelope: Record<"payload", unknown>): void {
+    const name = objectWithKeys(envelope, ["name"])?.name;
+    check(typeof name === "string");
+    globalThis.dispatchEvent(
+      new CustomEvent(name, { detail: envelope.payload }),
+    );
+  }
+
+  /**
+   * A request of the VM, from wasm:request/2, which the page replies to as
+   * `{ok, value}` or `{ok: false, error}`: wasm:run_js/3, wasm:await_ready/1
+   * and Popcorn.JS's.
+   */
+  private async handleRequest(request: VmRequest): Promise<void> {
+    let reply: AnyValue;
+    try {
+      const value = await this.answer(this.reviveHandles(request.data));
+      reply = { ok: true, value: value ?? null };
+    } catch (error) {
+      if (error instanceof Error) {
+        reply = { ok: false, error: error.toString() };
+      } else {
+        // Only run/3's code throws something else, a bug of the code's,
+        // which the page reports too
+        const message = `JS.run/3 must throw an Error instance. Received: ${String(error)}`;
+        reply = { ok: false, error: `Error: ${message}` };
+        void Promise.reject(new Error(message));
+      }
+    }
+    this.sendReply(request.replyTo, reply);
+  }
+
+  private async answer(message: unknown): Promise<unknown> {
+    const request = objectWithKeys(message, ["name", "args"]);
+    switch (request?.name) {
+      case "run_js":
+        return await this.runJs(request.args);
+      case "await_ready":
+        await this.whenBooted();
+        return true;
+      case "subscribe": {
+        const subscriber = objectWithKeys(request.args, ["name", "pid"]);
+        return this.subscribe(subscriber?.name, subscriber?.pid);
+      }
+      default:
+        throw new Error(`Unknown request: ${String(request?.name)}`);
+    }
+  }
+
+  /**
+   * Sends the page's events named `name` to the process `pid`, until the
+   * returned tracked value's cleanup: see Popcorn.JS.subscribe/1, which keeps
+   * it while the process subscribes. The VM stopping cleans it up too.
+   */
+  private subscribe(name: unknown, pid: unknown): unknown {
+    check(typeof name === "string" && pid instanceof this.Pid);
+    const target = { pid: pid.bytes };
+    const subscription = new AbortController();
+    const listener = (event: Event) => {
+      // The browser's own events have no detail
+      const detail = (event as Partial<CustomEvent>).detail ?? null;
+      const tracked: PendingTracked[] = [];
+      const command = serializeSendPayload(
+        target,
+        { event: name, detail },
+        this.handleMapper(tracked),
+      );
+      if (!command.ok) {
+        const message = `${LOG_PREFIX} Dropped the event ${name}:`;
+        console.warn(message, command.error);
+        return;
+      }
+      for (const { key, value, cleanup } of tracked) {
+        this.trackedValues.set(key, { value, cleanup });
+      }
+      sendBridgeReply(this.vmWorker, command.data);
+    };
+    globalThis.addEventListener(name, listener, {
+      signal: subscription.signal,
+    });
+    return new this.TrackedValue(subscription, () => subscription.abort());
   }
 
   private completeCall(id: string, payload: unknown): void {
@@ -926,44 +1007,37 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     return `call:${this.callSeq}`;
   }
 
-  private async runJs(request: RunJsRequest): Promise<void> {
-    let payload: AnyValue;
-    try {
-      const fn = this.jsWithCurrentEnv(request.code);
-      assertRunJsFn(fn);
-      const args = this.reviveHandles(request.args);
-      check(this.vmReady);
-      const actions: RunJsActions = {
-        send: async (target, payload) => {
-          unwrap(await this.sendBridge(target, payload));
-        },
-        call: async (target, payload, opts) =>
-          unwrap(await this.callBridge(target, payload, opts)),
-        cast: async (target, payload, opts) => {
-          unwrap(await this.castBridge(target, payload, opts));
-        },
-        trySend: (target, payload) => this.sendBridge(target, payload),
-        tryCall: (target, payload, opts) =>
-          this.callBridge(target, payload, opts),
-        tryCast: (target, payload, opts) =>
-          this.castBridge(target, payload, opts),
-      };
-      const result = await fn(args, actions);
-      const value = request.return === "ref" ? this.asRef(result) : result;
-      payload = { ok: true, value: value ?? null };
-    } catch (error) {
-      check(
-        error instanceof Error,
-        `JS.run/3 must throw an Error instance. Received: ${String(error)}`,
-      );
-      payload = { ok: false, error: error.toString() };
-    }
-
-    this.sendRunJsReply(request, payload);
+  /** Runs wasm:run_js/3's code, see {@link answer}. */
+  private async runJs(request: unknown): Promise<unknown> {
+    const run = objectWithKeys(request, ["code", "args", "return"]);
+    check(
+      typeof run?.code === "string" &&
+        (run.return === "value" || run.return === "ref"),
+    );
+    const fn = this.jsWithCurrentEnv(run.code);
+    assertRunJsFn(fn);
+    const actions: RunJsActions = {
+      send: async (target, payload) => {
+        unwrap(await this.sendBridge(target, payload));
+      },
+      call: async (target, payload, opts) =>
+        unwrap(await this.callBridge(target, payload, opts)),
+      cast: async (target, payload, opts) => {
+        unwrap(await this.castBridge(target, payload, opts));
+      },
+      trySend: (target, payload) => this.sendBridge(target, payload),
+      tryCall: (target, payload, opts) =>
+        this.callBridge(target, payload, opts),
+      tryCast: (target, payload, opts) =>
+        this.castBridge(target, payload, opts),
+    };
+    const result = await fn(run.args, actions);
+    return run.return === "ref" ? this.asRef(result) : result;
   }
 
-  private sendRunJsReply(request: RunJsRequest, payload: AnyValue): void {
-    const target = { pid: request.replyTo };
+  /** Replies to the VM's request/2. */
+  private sendReply(replyTo: Uint8Array, payload: AnyValue): void {
+    const target = { pid: replyTo };
     const tracked: PendingTracked[] = [];
     const command = serializeSendPayload(
       target,
@@ -986,24 +1060,16 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     sendBridgeReply(this.vmWorker, failure.data);
   }
 
-  private handleReadyRequest(replyTo: Uint8Array): void {
-    if (this.state.status === "booted") {
-      this.sendReadyReply(replyTo);
-      return;
-    }
+  /** Resolves once the boot ends, or at once if it has. */
+  private async whenBooted(): Promise<void> {
+    if (this.state.status === "booted") return;
     check(this.state.status === "booting");
-    this.readyWaiters.push(replyTo);
+    await new Promise<void>((resolve) => this.readyWaiters.push(resolve));
   }
 
   private flushReadyWaiters(): void {
-    for (const replyTo of this.readyWaiters) this.sendReadyReply(replyTo);
+    for (const resolve of this.readyWaiters) resolve();
     this.readyWaiters.length = 0;
-  }
-
-  private sendReadyReply(replyTo: Uint8Array): void {
-    const message = serializeSendPayload({ pid: replyTo }, true);
-    check(message.ok);
-    sendBridgeReply(this.vmWorker, message.data);
   }
 
   private asRef(value: unknown): unknown {

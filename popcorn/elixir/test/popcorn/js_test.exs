@@ -124,12 +124,66 @@ defmodule Popcorn.JSTest do
     end
   end
 
+  describe "emit/2" do
+    setup :use_fake_bridge
+
+    test "sends the event to the page" do
+      assert JS.emit("my_app:saved", %{id: 1}) == :ok
+
+      assert Process.get(:sent) == %{
+               "_popcorn" => %{"t" => "event", "name" => "my_app:saved", "payload" => %{id: 1}}
+             }
+    end
+
+    test "takes a string name" do
+      assert_raise FunctionClauseError, fn -> apply(JS, :emit, [:saved, %{}]) end
+    end
+  end
+
+  describe "subscribe/1 and unsubscribe/1" do
+    setup :use_fake_bridge
+
+    test "subscribe runs the page's listener for the calling process, once" do
+      key = {JS, :subscription, "test:a"}
+      assert JS.subscribe("test:a") == :ok
+      assert %{"args" => %{name: "test:a", pid: pid}} = Process.get(key)
+      assert pid == self()
+
+      # Subscribing again keeps the subscription
+      Process.put(key, :kept)
+      assert JS.subscribe("test:a") == :ok
+      assert Process.get(key) == :kept
+    end
+
+    test "unsubscribe ends the subscription" do
+      assert JS.subscribe("test:b") == :ok
+      subscription = Process.get({JS, :subscription, "test:b"})
+      assert JS.unsubscribe("test:b") == :ok
+      assert Process.get({JS, :subscription, "test:b"}) == nil
+
+      # The page aborts the listener, without a reply
+      assert Process.get(:sent) == %{
+               "_popcorn" => %{"t" => "unsubscribe", "payload" => subscription}
+             }
+
+      # Without a subscription
+      assert JS.unsubscribe("test:b") == :ok
+    end
+
+    test "take a string name" do
+      assert_raise FunctionClauseError, fn -> apply(JS, :subscribe, [:clicked]) end
+      assert_raise FunctionClauseError, fn -> apply(JS, :unsubscribe, [:clicked]) end
+    end
+  end
+
   describe "host fallback" do
     test "uses a no-op mock" do
       assert :ok = JS.await_ready(timeout: 10)
       assert {:ok, nil} = JS.run("f", %{n: 1})
       assert is_nil(JS.run!("f", %{n: 1}))
       assert :ok = JS.send(%{hello: "js"})
+      assert :ok = JS.emit("my_app:saved", %{id: 1})
+      assert :ok = JS.subscribe("my_app:clicked")
     end
   end
 
