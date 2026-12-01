@@ -123,6 +123,15 @@ workspace, so it needs `pnpm install` first.
   code that includes them, like Mint's.
 - Req requests with the browser's `fetch()` too: Popcorn installs its Req
   adapter once `Mix.install/2` has started Req.
+- Mix installs Git dependencies by running git, so `NotebookVM.GitHubSCM`
+  takes Mix's Git dependencies instead, and downloads a GitHub repository's
+  files one by one: GitHub's archives and Git's HTTP protocol don't let other
+  origins fetch. jsDelivr lists the files of a commit, which download from
+  raw.githubusercontent.com, and lists and serves those of a tag. Other refs,
+  like branches, resolve to a commit and its files at ungh.cc, a caching proxy
+  of GitHub's API, or, when it fails, with GitHub's API, which allows 60
+  requests an hour for each IP address. Mix's output then warns, and suggests
+  pinning the commit.
 
 ### Opening notebooks from links
 
@@ -148,6 +157,8 @@ workspace, so it needs `pnpm install` first.
   origin, which the Service Worker couldn't send to the VM.
 - Packages that build with Make or have native code, and rebar3's hooks,
   plugins and profiles.
+- Git dependencies from hosts other than GitHub, private repositories and
+  submodules.
 - Persistence: Livebook's and the notebooks' files are in the VMs' memory, so a
   reload loses them, including the installed packages.
 - The runtime settings (Configure), which know only Livebook's own runtimes.

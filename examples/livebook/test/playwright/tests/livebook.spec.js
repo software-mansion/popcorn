@@ -237,7 +237,9 @@ test("a new notebook opens", async () => {
 // focus back from the shell
 const cardOpen = async () => {
   await page.waitForTimeout(300);
-  return page.locator("#card").evaluate((card) => card.matches(":popover-open"));
+  return page
+    .locator("#card")
+    .evaluate((card) => card.matches(":popover-open"));
 };
 
 // The new notebook's cell editor takes the focus back from the shell, which
@@ -538,6 +540,51 @@ test("reconnecting replaces the notebook's VM", async () => {
     })
     .toBe(true);
   await expect(page.locator("#notebook-vms")).toHaveText("2 running");
+});
+
+// The browser can't run git, so NotebookVM.GitHubSCM downloads a commit's or
+// a tag's files, as jsDelivr lists them. Other refs resolve at ungh.cc, or with
+// GitHub's API when ungh.cc fails, as it does here for nimble_ownership, and
+// Mix's output warns.
+test("Mix.install installs GitHub's repositories", async () => {
+  test.setTimeout(660_000);
+  const failing = "https://ungh.cc/repos/dashbitco/nimble_ownership/**";
+  await context.route(failing, (route) => route.abort());
+  try {
+    const result = await evaluate(
+      "Mix.install([" +
+        `{:nimble_csv, github: "dashbitco/nimble_csv"}, ` +
+        `{:nimble_ownership, github: "dashbitco/nimble_ownership"}, ` +
+        `{:nimble_options, github: "dashbitco/nimble_options", tag: "v1.1.1"}, ` +
+        `{:gen_stage, github: "elixir-lang/gen_stage", ref: "73957a6479cd4ec392834a2fa418bc32ea7e7fbc"}` +
+        "])\n" +
+        `{NimbleCSV.RFC4180.parse_string("a,b\\n1,2\\n"), NimbleOptions.validate([n: 1], n: [type: :integer]), ` +
+        "Code.ensure_loaded?(NimbleOwnership), Code.ensure_loaded?(GenStage)}",
+      "{:ok, [n: 1]}, true, true}",
+      600_000,
+    );
+    expect(result).toContain(`[["1", "2"]]`);
+
+    // Mix.install's output, which Livebook only renders the visible lines of
+    const log = (
+      await output.locator("[data-template]").allTextContents()
+    ).join("\n");
+    expect(log).toContain(
+      "warning: GitHub dependencies without specified tag or commit SHA are resolved with ungh.cc",
+    );
+    expect(log).toMatch(
+      /HEAD of dashbitco\/nimble_csv was resolved to ref: "[0-9a-f]{40}"/,
+    );
+    expect(log).toContain("trying GitHub's API");
+    expect(log).toMatch(
+      /HEAD of dashbitco\/nimble_ownership was resolved to ref: "[0-9a-f]{40}"/,
+    );
+    // Not the tag's and the commit's, which jsDelivr lists
+    expect(log).not.toContain("jsDelivr didn't list");
+    expect(log).not.toMatch(/(nimble_options|gen_stage) was resolved/);
+  } finally {
+    await context.unroute(failing);
+  }
 });
 
 // The tabs' VMs are nodes that connect across tabs, see public/distribution.js:

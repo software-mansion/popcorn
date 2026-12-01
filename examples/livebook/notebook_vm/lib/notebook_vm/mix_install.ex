@@ -13,6 +13,8 @@ defmodule NotebookVM.MixInstall do
   def setup do
     {:ok, _apps} = Application.ensure_all_started(:mix)
     Mix.shell(NotebookVM.MixShell)
+    # Git dependencies, as the browser can't run git
+    Mix.SCM.prepend(NotebookVM.GitHubSCM)
 
     # Mix runs rebar3 only when it exists, and the shell compiles instead
     rebar3 = Path.join(System.tmp_dir!(), "rebar3")
