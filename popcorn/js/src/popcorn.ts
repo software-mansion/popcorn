@@ -380,7 +380,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
    *
    * Without an entrypoint, waits only for the bridge.
    *
-   * After shutdown, starts a fresh VM with the original options.
+   * After shutdown, starts a fresh VM with the original options. Restarting
+   * an instance is deprecated: create a new one with {@link Popcorn.init}
+   * instead.
    *
    * @returns This instance. Rejects on failure.
    *
@@ -397,6 +399,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
     const reboot = this.state.status === "closed";
     if (reboot) {
+      console.warn(
+        `${LOG_PREFIX} Restarting a stopped instance with boot() is deprecated, create a new one with Popcorn.init() instead`,
+      );
       this.spawnWorker();
     }
 
@@ -666,7 +671,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
    * Stops the worker and completes pending sends and calls with `vm:exited`.
    *
    * Releases tracked values and runs their cleanup callbacks.
-   * Keeps event handlers for the next boot. Repeated calls have no effect.
+   * Keeps event handlers for the next boot, which is deprecated, see {@link boot}.
+   * Repeated calls have no effect.
    */
   public deinit(reason: VmExitReason = { reason: "deinit" }): void {
     if (this.state.status === "closed") {
