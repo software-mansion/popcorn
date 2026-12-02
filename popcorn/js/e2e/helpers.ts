@@ -59,6 +59,7 @@ type Otp = {
   waitForEvent(name: string): Promise<PopcornEvent>;
   eventValue(name: string): unknown;
   deinit(): void;
+  eventTarget: EventTarget;
 };
 
 export type Result<T> =
@@ -165,6 +166,10 @@ export class OtpHandle {
     const error = await this.otp.evaluate((otp) => otp.waitForError());
     await this.syncState();
     return error;
+  }
+
+  public async eventTarget(): Promise<JSHandle<EventTarget>> {
+    return await this.otp.evaluateHandle((otp) => otp.eventTarget);
   }
 
   public async eventValueHandle<T>(name: string): Promise<JSHandle<T>> {
@@ -359,6 +364,10 @@ function createOtp(id: string): Otp {
       const popcorn = this.popcornHandle;
       this.popcornHandle = null;
       popcorn?.deinit();
+    }
+
+    public get eventTarget(): EventTarget {
+      return this.popcorn.events;
     }
 
     private get popcorn() {

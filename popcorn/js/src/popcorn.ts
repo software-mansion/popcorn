@@ -174,6 +174,7 @@ type TrySendFn = (
 type RunJsActions = {
   send: (target: string | Pid, payload?: AnyValue) => Promise<void>;
   trySend: TrySendFn;
+  events: EventTarget;
 } & GenServer;
 type RunJsFn = (args: AnyValue, actions: RunJsActions) => AnyValue;
 
@@ -207,12 +208,22 @@ function assertRunJsFn(value: unknown): asserts value is RunJsFn {
   check(typeof value === "function");
 }
 
+function isEventTarget(value: unknown): value is EventTarget {
+  const target = value as Partial<EventTarget> | null;
+  return (
+    typeof target?.addEventListener === "function" &&
+    typeof target.dispatchEvent === "function"
+  );
+}
+
 /**
  * A BEAM VM in a browser worker.
  *
  * Use {@link Popcorn.init} to create and start an instance.
  **/
 export class Popcorn<Output extends TtyOutput = "text"> {
+  /** The VM's events: `Popcorn.JS.emit/3` dispatches on it and `Popcorn.JS.subscribe/2` listens to it, unless given another target. */
+  public readonly events = new EventTarget();
   /** Receives stdout. Can be replaced at any time; `undefined` restores the default output handler. */
   public onStdout?: (chunk: OutputChunk<Output>) => void;
   /** Receives stderr. Can be replaced at any time; `undefined` restores the default output handler. */
@@ -728,6 +739,13 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         case "dist_node":
           this.handleNodeChange(envelope.payload as string | null);
           return;
+        case "event":
+          this.dispatchPageEvent(envelope);
+          return;
+        case "unsubscribe":
+          check(envelope.payload instanceof AbortController);
+          envelope.payload.abort();
+          return;
         default:
           unreachable();
       }
@@ -760,6 +778,34 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     this.distHandler?.(event);
   }
 
+  private dispatchPageEvent(envelope: Record<"payload", unknown>): void {
+    const event = objectWithKeys(envelope, ["name", "target"]);
+    check(typeof event?.name === "string");
+    let target: EventTarget;
+    try {
+      target = this.eventTarget(event.target);
+    } catch (error) {
+      console.warn(`${LOG_PREFIX} Dropped the event ${event.name}:`, error);
+      return;
+    }
+    target.dispatchEvent(
+      new CustomEvent(event.name, { detail: envelope.payload }),
+    );
+  }
+
+  private eventTarget(target: unknown): EventTarget {
+    if (target === null || target === undefined) return this.events;
+    if (target === "window") return window;
+    if (target === "document") return document;
+    if (typeof target === "string") {
+      const element = document.querySelector(target);
+      if (element === null) throw new Error(`No element matches ${target}`);
+      return element;
+    }
+    if (isEventTarget(target)) return target;
+    throw new Error("The target isn't an EventTarget");
+  }
+
   private async handleRequest(request: VmRequest): Promise<void> {
     let reply: AnyValue;
     try {
@@ -779,9 +825,42 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       case "await_ready":
         await this.whenBooted();
         return true;
+      case "subscribe": {
+        const subscriber = objectWithKeys(request.args, [
+          "name",
+          "pid",
+          "target",
+        ]);
+        return this.subscribe(
+          subscriber?.name,
+          subscriber?.pid,
+          subscriber?.target,
+        );
+      }
       default:
         throw new Error(`Unknown request: ${String(request?.name)}`);
     }
+  }
+
+  private subscribe(name: unknown, pid: unknown, on: unknown): unknown {
+    check(typeof name === "string" && pid instanceof this.Pid);
+    const eventTarget = this.eventTarget(on);
+    const target = { pid: pid.bytes };
+    const subscription = new AbortController();
+    const listener = (event: Event) => {
+      const detail = (event as Partial<CustomEvent>).detail ?? null;
+      const command = this.serializeMessage(target, { event: name, detail });
+      if (!command.ok) {
+        const message = `${LOG_PREFIX} Dropped the event ${name}:`;
+        console.warn(message, command.error);
+        return;
+      }
+      sendBridgeReply(this.vmWorker, command.data);
+    };
+    eventTarget.addEventListener(name, listener, {
+      signal: subscription.signal,
+    });
+    return new this.TrackedValue(subscription, () => subscription.abort());
   }
 
   private completeCall(id: string, payload: unknown): void {
@@ -970,6 +1049,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         this.callBridge(target, payload, opts),
       tryCast: (target, payload, opts) =>
         this.castBridge(target, payload, opts),
+      events: this.events,
     };
     try {
       return await fn(run.args, actions);

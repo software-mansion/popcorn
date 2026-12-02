@@ -57,6 +57,39 @@ You can interact with JavaScript after it has finished initialization. After the
 
 Use `Popcorn.JS.send/1` to send events from Elixir to JavaScript. They will be processed in an [`onEvent(handler)`](`JSLib.Popcorn.onEvent/1`) callback. All values are serialized and deserialized; check ["Sharing values across languages"](values.md) to see the supported types.
 
+### Page events
+
+`Popcorn.JS.emit/3` dispatches a [`CustomEvent`](https://developer.mozilla.org/docs/Web/API/CustomEvent), with a value as its `detail`, on the Popcorn instance's own `EventTarget`. Unlike the events of `Popcorn.JS.send/1`, it's a standard event, which code on the page listens to with `addEventListener`:
+
+```elixir
+Popcorn.JS.emit("my_app:saved", %{id: 1})
+```
+
+```js
+popcorn.events.addEventListener("my_app:saved", ({ detail }) => console.log(detail));
+```
+
+The other way around, `Popcorn.JS.subscribe/2` sends the events with a given name to the calling process, as `{:wasm, %{"event" => name, "detail" => detail}}`. The subscription ends with `Popcorn.JS.unsubscribe/2`, or when the process exits.
+
+```elixir
+:ok = Popcorn.JS.subscribe("my_app:clicked")
+
+receive do
+  {:wasm, %{"event" => "my_app:clicked", "detail" => detail}} -> detail
+end
+```
+
+```js
+popcorn.events.dispatchEvent(new CustomEvent("my_app:clicked", { detail: { id: 1 } }));
+```
+
+Only code that has the Popcorn instance can listen to or dispatch these events. Both functions take a `:target` for another `EventTarget`: `"window"` or `"document"`, a CSS selector, or a tracked value of an `EventTarget`. For example, the browser's own events, like `resize`, whose `detail` is `nil`, are on `window`:
+
+```elixir
+:ok = Popcorn.JS.subscribe("resize", target: "window")
+:ok = Popcorn.JS.subscribe("click", target: "#save")
+```
+
 ### Running JS scripts in Elixir
 
 `Popcorn.JS.run/3` and `Popcorn.JS.run!/3` can be used to do that. The first argument is a string with JavaScript source, and the second is a map of arguments passed to that source.

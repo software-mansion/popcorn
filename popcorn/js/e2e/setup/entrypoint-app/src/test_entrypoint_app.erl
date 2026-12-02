@@ -59,6 +59,18 @@ startup_event("fail") ->
 startup_event("dist_connect") ->
     Connected = net_kernel:connect_node('a@popcorn'),
     ok = wasm:send(#{startup_connected => Connected});
+%% A listener of the app's events replies before the boot ends
+startup_event("emit") ->
+    true = register(extension_test, self()),
+    {ok, _} = 'Elixir.Popcorn.JS':run(<<"({event}, {trySend, events}) => {
+        events.addEventListener(event, ({detail}) => trySend('extension_test', {echo: detail}));
+      }">>, #{event => <<"e2e:startup">>}),
+    ok = 'Elixir.Popcorn.JS':emit(<<"e2e:startup">>, booting),
+    receive
+        {wasm, Echo} -> ok = wasm:send(#{startup_echo => Echo})
+    after 10000 ->
+        error(no_echo)
+    end;
 startup_event("await_ready_timeout") ->
     {error, timeout} = 'Elixir.Popcorn.JS':await_ready([{timeout, 0}]),
     ok = wasm:send(#{await_ready_timeout => true});

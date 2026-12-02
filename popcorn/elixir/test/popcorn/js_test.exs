@@ -129,12 +129,93 @@ defmodule Popcorn.JSTest do
     end
   end
 
+  describe "emit/3" do
+    setup :use_fake_bridge
+
+    test "sends the event to the page, for the instance's target or another" do
+      assert JS.emit("my_app:saved", %{id: 1}) == :ok
+
+      assert Process.get(:sent) == %{
+               "_popcorn" => %{
+                 "t" => "event",
+                 "name" => "my_app:saved",
+                 "target" => nil,
+                 "payload" => %{id: 1}
+               }
+             }
+
+      tracked = {:__wasm_tracked_value__, make_ref()}
+
+      for target <- ["window", "#editor", tracked] do
+        assert JS.emit("my_app:saved", %{id: 1}, target: target) == :ok
+        assert %{"_popcorn" => %{"target" => ^target}} = Process.get(:sent)
+      end
+    end
+
+    test "takes a string name and a target" do
+      assert_raise FunctionClauseError, fn -> apply(JS, :emit, [:saved, %{}]) end
+      assert_raise FunctionClauseError, fn -> JS.emit("saved", %{}, target: :window) end
+    end
+  end
+
+  describe "subscribe/2 and unsubscribe/2" do
+    setup :use_fake_bridge
+
+    test "subscribe runs the page's listener for the calling process, once" do
+      key = {JS, :subscription, nil, "test:a"}
+      assert JS.subscribe("test:a") == :ok
+      assert %{"args" => %{name: "test:a", pid: pid, target: nil}} = Process.get(key)
+      assert pid == self()
+
+      # Subscribing again keeps the subscription
+      Process.put(key, :kept)
+      assert JS.subscribe("test:a") == :ok
+      assert Process.get(key) == :kept
+    end
+
+    test "a subscription to another target is another subscription" do
+      assert JS.subscribe("test:c") == :ok
+      assert JS.subscribe("test:c", target: "window") == :ok
+
+      assert %{"args" => %{target: "window"}} =
+               Process.get({JS, :subscription, "window", "test:c"})
+
+      assert JS.unsubscribe("test:c", target: "window") == :ok
+      assert Process.get({JS, :subscription, "window", "test:c"}) == nil
+      assert Process.get({JS, :subscription, nil, "test:c"}) != nil
+    end
+
+    test "unsubscribe ends the subscription" do
+      assert JS.subscribe("test:b") == :ok
+      subscription = Process.get({JS, :subscription, nil, "test:b"})
+      assert JS.unsubscribe("test:b") == :ok
+      assert Process.get({JS, :subscription, nil, "test:b"}) == nil
+
+      # The page aborts the listener, without a reply
+      assert Process.get(:sent) == %{
+               "_popcorn" => %{"t" => "unsubscribe", "payload" => subscription}
+             }
+
+      # Without a subscription
+      assert JS.unsubscribe("test:b") == :ok
+    end
+
+    test "take a string name and a target" do
+      assert_raise FunctionClauseError, fn -> apply(JS, :subscribe, [:clicked]) end
+      assert_raise FunctionClauseError, fn -> apply(JS, :unsubscribe, [:clicked]) end
+      assert_raise FunctionClauseError, fn -> JS.subscribe("clicked", target: :window) end
+      assert_raise FunctionClauseError, fn -> JS.unsubscribe("clicked", target: :window) end
+    end
+  end
+
   describe "host fallback" do
     test "uses a no-op mock" do
       assert :ok = JS.await_ready(timeout: 10)
       assert {:ok, nil} = JS.run("f", %{n: 1})
       assert is_nil(JS.run!("f", %{n: 1}))
       assert :ok = JS.send(%{hello: "js"})
+      assert :ok = JS.emit("my_app:saved", %{id: 1})
+      assert :ok = JS.subscribe("my_app:clicked")
     end
   end
 

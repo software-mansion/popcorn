@@ -386,8 +386,8 @@ Remove calls to these Popcorn 0.3 functions:
 - `Popcorn.Wasm.register_event_listener/2`
 - `Popcorn.Wasm.unregister_event_listener/1`
 
-Use `run/3` to add browser event listeners.
-Use the supplied `send` action inside the listener.
+Use `subscribe/2` and `unsubscribe/2` with a `:target`, like `"window"` or a CSS selector, to receive browser events.
+For listeners that need more, use `run/3` and the supplied `send` action inside the listener.
 
 ## Review values across the bridge
 

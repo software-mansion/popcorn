@@ -43,6 +43,31 @@ defmodule Popcorn.JS do
   Use a `t:tracked_value/0` to keep a JavaScript value's identity, and `bytes/1` to send a
   binary as bytes.
 
+  ## Events
+
+  `emit/3` dispatches a [`CustomEvent`](https://developer.mozilla.org/docs/Web/API/CustomEvent)
+  with a message as its `detail`, and `subscribe/2` sends events to the calling process.
+  By default, both use the Popcorn instance's own `EventTarget`, which the page uses as
+  `popcorn.events`, and `run/3`'s functions as their `events` helper:
+
+  ```js
+  popcorn.events.addEventListener("my_app:saved", ({detail}) => console.log(detail));
+  ```
+
+  Code on the page that doesn't have the instance, like browser extensions' content
+  scripts, can't listen to these events or dispatch them, and their names only need to be
+  unique within one VM.
+
+  The `:target` option picks another `EventTarget`:
+
+  - `"window"` or `"document"`, for example for the browser's own events, like `resize`
+  - a CSS selector, for the first element that matches it when the function runs
+  - a `t:tracked_value/0` of an `EventTarget`, like an element or a `WebSocket`
+
+  ```elixir
+  Popcorn.JS.subscribe("resize", target: "window")
+  ```
+
   ## Outside the browser
 
   Use `available?/0` to check if your code is running natively or in the browser.
@@ -79,6 +104,15 @@ defmodule Popcorn.JS do
   @type message :: {:wasm, payload :: term()}
 
   @type run_opts :: [{:timeout, timeout()}]
+
+  @typedoc """
+  Where `emit/3` dispatches an event and `subscribe/2` listens to it: `"window"`,
+  `"document"`, a CSS selector, or a tracked value of an `EventTarget`. See
+  [Events](#module-events).
+  """
+  @type event_target :: String.t() | tracked_value()
+
+  @type event_opts :: [{:target, event_target()}]
 
   @doc """
   Matches a `t:message/0` sent from JavaScript.
@@ -131,7 +165,7 @@ defmodule Popcorn.JS do
   @doc """
   Runs a JavaScript function on the page and waits for its result.
 
-  `code` defines a function with the signature `(args, {send, call, cast}) => result`.
+  `code` defines a function with the signature `(args, {send, call, cast, events}) => result`.
   The bridge converts the `args` map to JavaScript values and awaits any returned promise.
   It returns `{:ok, value}` with the result converted to Elixir terms or `{:error, {:js, reason}}`.
   A timeout returns `{:error, :timeout}` and does not cancel JavaScript execution.
@@ -144,6 +178,7 @@ defmodule Popcorn.JS do
   The `call` and `cast` helpers use `Popcorn.Proxy` to contact GenServers.
   These helpers return values or reject on failure, like their [JavaScript API](JSLib.Popcorn.html) counterparts.
   Use `trySend`, `tryCall`, or `tryCast` to receive result objects for expected failures.
+  The `events` helper is the Popcorn instance's `EventTarget`, see [Events](#module-events).
 
   Notes:
   - Calls during application startup run before `popcorn.boot()` resolves.
@@ -206,6 +241,97 @@ defmodule Popcorn.JS do
   def send(message) do
     bridge().send(message)
   end
+
+  @doc """
+  Dispatches a `CustomEvent` named `name`, with `detail`, on the Popcorn instance's
+  `EventTarget`, or on the `:target`. See [Events](#module-events).
+
+  Doesn't wait for the page's listeners, and works while the VM boots. Events without
+  listeners are lost, and so are events whose target doesn't exist, which the page logs.
+
+  ```elixir
+  Popcorn.JS.emit("my_app:saved", %{id: 1})
+  ```
+  """
+  @spec emit(String.t(), term(), event_opts()) :: :ok
+  def emit(name, detail, opts \\ []) when is_binary(name) and is_list(opts) do
+    event = %{"t" => "event", "name" => name, "target" => event_target(opts), "payload" => detail}
+    bridge().send(%{"_popcorn" => event})
+  end
+
+  @doc """
+  Sends the events named `name` of the Popcorn instance's `EventTarget`, or of the
+  `:target`, to the calling process. See [Events](#module-events).
+
+  The process receives `{:wasm, %{"event" => name, "detail" => detail}}` for each one.
+  Events without a `detail`, like the browser's own, have a `nil` one. The messages don't
+  say which target an event came from: to tell apart the same event of several targets,
+  subscribe from separate processes.
+
+  Subscribing again to the same name and target changes nothing. The subscription ends
+  with `unsubscribe/2`, the process, or the VM: the process keeps it in its dictionary.
+
+  The page listens before `subscribe/2` returns, so before it gets anything the process
+  sends after it, like a message telling the page that the process is ready. A target
+  that doesn't exist returns `{:error, {:js, reason}}`.
+
+  ```elixir
+  :ok = Popcorn.JS.subscribe("my_app:clicked")
+
+  receive do
+    {:wasm, %{"event" => "my_app:clicked", "detail" => detail}} -> detail
+  end
+  ```
+
+  The page dispatches the events on the instance's `EventTarget`:
+
+  ```js
+  popcorn.events.dispatchEvent(new CustomEvent("my_app:clicked", {detail: {id: 1}}));
+  ```
+  """
+  @spec subscribe(String.t(), event_opts()) :: :ok | {:error, :timeout | {:js, term()}}
+  def subscribe(name, opts \\ []) when is_binary(name) and is_list(opts) do
+    target = event_target(opts)
+    key = subscription_key(name, target)
+
+    case Process.get(key) do
+      nil ->
+        # A tracked value of the page's listener, which stops with it
+        args = %{name: name, pid: self(), target: target}
+
+        with {:ok, subscription} <- request("subscribe", args, []) do
+          Process.put(key, subscription)
+          :ok
+        end
+
+      _subscription ->
+        :ok
+    end
+  end
+
+  @doc """
+  Ends the calling process's subscription to the events named `name` of the Popcorn
+  instance's `EventTarget`, or of the `:target`, see `subscribe/2`.
+
+  Events the page dispatched before can still arrive.
+  """
+  @spec unsubscribe(String.t(), event_opts()) :: :ok
+  def unsubscribe(name, opts \\ []) when is_binary(name) and is_list(opts) do
+    case Process.delete(subscription_key(name, event_target(opts))) do
+      nil ->
+        :ok
+
+      subscription ->
+        bridge().send(%{"_popcorn" => %{"t" => "unsubscribe", "payload" => subscription}})
+    end
+  end
+
+  defp subscription_key(name, target), do: {__MODULE__, :subscription, target, name}
+
+  defp event_target(opts), do: opts |> Keyword.get(:target) |> check_target()
+
+  defp check_target(target) when is_nil(target) or is_binary(target), do: target
+  defp check_target({:__wasm_tracked_value__, _resource} = target), do: target
 
   defp request(name, args, opts) do
     case bridge().request(%{name: name, args: args}, opts) do
