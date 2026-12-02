@@ -29,15 +29,13 @@ test.describe("tracked values", () => {
             #{tracked => Tracked}
           ),
           Ref = 'Elixir.Popcorn.JS':'run!'(
-            <<"() => document.createElement('div')">>,
-            #{},
-            [{return, ref}]
+            <<"() => new TrackedValue(document.createElement('div'))">>,
+            #{}
           ),
           Tag = 'Elixir.Popcorn.JS':'run!'(<<"({ref}) => ref.tagName">>, #{ref => Ref}),
           Wrapped = 'Elixir.Popcorn.JS':'run!'(
             <<"() => new TrackedValue({n: 5})">>,
-            #{},
-            [{return, ref}]
+            #{}
           ),
           Nested = 'Elixir.Popcorn.JS':'run!'(
             <<"(args) => args.list[0].n + args.wrap.value.n">>,
