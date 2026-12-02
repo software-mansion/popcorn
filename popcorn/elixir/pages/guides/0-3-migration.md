@@ -182,7 +182,7 @@ The bundler plugin now supplies the generated runtime asset locations.
 Use `beam.otpAssetsRoot` only when you host OTP assets at a custom location.
 
 `deinit()` now stops the Web Worker.
-You can call `boot()` on the same instance after shutdown.
+To start a VM again, create a new instance with `Popcorn.init()`. Calling `boot()` on the same instance after shutdown is deprecated.
 
 ## Replace custom calls with GenServer calls
 
