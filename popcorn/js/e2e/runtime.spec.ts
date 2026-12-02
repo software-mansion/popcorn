@@ -911,6 +911,12 @@ test.describe("lifecycle", () => {
 
   test("reboot", async ({ page }) => {
     const result = await page.evaluate(async () => {
+      const warnings: string[] = [];
+      const warn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(String(args[0]));
+        warn(...args);
+      };
       const events: unknown[] = [];
       const popcorn = new window.Popcorn({
         beam: {
@@ -943,18 +949,33 @@ test.describe("lifecycle", () => {
 
       const first = await boot();
       const removedAfterFirstBoot = removedEvents;
+      const warningsAfterFirstBoot = warnings.length;
       unsubscribe();
       popcorn.deinit();
       events.length = 0;
       const second = await boot();
       popcorn.deinit();
-      return { first, second, events, removedAfterFirstBoot, removedEvents };
+      console.warn = warn;
+      return {
+        first,
+        second,
+        events,
+        removedAfterFirstBoot,
+        removedEvents,
+        warningsAfterFirstBoot,
+        warnings,
+      };
     });
 
     expect(result.first).toBe(true);
     expect(result.second).toBe(true);
     expect(result.events).toContainEqual({ ready: true });
     expect(result.removedEvents).toBe(result.removedAfterFirstBoot);
+    // Restarting is deprecated
+    expect(result.warningsAfterFirstBoot).toBe(0);
+    expect(result.warnings).toEqual([
+      expect.stringContaining("Restarting a stopped instance with boot() is deprecated"),
+    ]);
   });
 });
 

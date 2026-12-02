@@ -14,6 +14,11 @@ defmodule Popcorn.JS.FakeBridge do
     :ok
   end
 
+  # Replies to Popcorn.JS's requests with what they asked
+  def request(%{name: name, args: args}, opts) do
+    %{"ok" => true, "value" => %{"request" => name, "args" => args, "opts" => opts}}
+  end
+
   def run_js(_code, %{mode: :timeout}, _opts), do: :erlang.error(:run_js_timeout)
   def run_js(_code, %{mode: :js_error}, _opts), do: :erlang.error({:run_js, "TypeError: x"})
   def run_js(_code, %{mode: :badarg}, _opts), do: :erlang.error(:badarg)

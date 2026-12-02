@@ -10,6 +10,7 @@
 !popcorn/out/
 !popcorn/js/
 !popcorn/elixir/
+!extensions/
 !examples/livebook/
 !docker/livebook.nginx.conf
 # Exclude local build artifacts, and what `mix cook` writes to public/
