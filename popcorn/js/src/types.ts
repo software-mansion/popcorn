@@ -70,6 +70,15 @@ export type DistTransport = (
   endpoint: DistEndpoint,
 ) => (event: DistNodeEvent | DistConnectionEvent) => void;
 
+/**
+ * JavaScript that the VM's code registers by name and sends messages to. See
+ * [Extensions](Popcorn.JS.html#module-extensions) in `Popcorn.JS`.
+ */
+export type Extension = {
+  readonly onMessage?: (message: AnyValue) => void;
+  readonly onStop?: () => void;
+};
+
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */
 export type BeamTarget = { name: string } | { pid: Uint8Array };
 

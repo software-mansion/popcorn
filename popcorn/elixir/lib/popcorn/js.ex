@@ -1,8 +1,10 @@
 defmodule Popcorn.JS.Error do
   @moduledoc """
-  Raised by `Popcorn.JS.run!/3` when JavaScript fails or the reply times out.
+  Raised by `Popcorn.JS.run!/3` and `Popcorn.JS.register_extension/4` when JavaScript fails
+  or the reply times out.
 
-  The `:reason` field contains the reason from the `{:error, reason}` result of `Popcorn.JS.run/3`.
+  The `:reason` field contains the reason, as in the `{:error, reason}` result of
+  `Popcorn.JS.run/3`.
   """
 
   @type t :: %__MODULE__{reason: :timeout | {:js, term()}}
@@ -27,7 +29,7 @@ defmodule Popcorn.JS.Mock do
 end
 
 defmodule Popcorn.JS do
-  @moduledoc """
+  @moduledoc ~S'''
   Connects Elixir processes to JavaScript in the browser page.
 
   ## Receiving messages
@@ -43,11 +45,34 @@ defmodule Popcorn.JS do
   Use a `t:tracked_value/0` to keep a JavaScript value's identity, and `bytes/1` to send a
   binary as bytes.
 
+  ## Extensions
+
+  Extensions allow registering a piece of JS code and communicating with it directly.
+  They're especially useful for building libraries on top of Popcorn.
+
+  Here's a simple extension that logs messages to the console and echoes them back:
+
+  ```elixir
+  Popcorn.JS.register_extension(:my_lib, """
+  (_args, {send}) => ({
+    onMessage: (message) => {
+      console.log("echo extension", message)
+      send("my_lib_server", {echo: message})
+    },
+    onStop: () => {},
+  })
+  """)
+
+  Popcorn.JS.send_extension(:my_lib, "hello")
+  ```
+
+  See `register_extension/4` and `send_extension/2` for details.
+
   ## Outside the browser
 
   Use `available?/0` to check if your code is running natively or in the browser.
   On a native VM, JavaScript calls use a no-op mock so Popcorn applications can run in tests.
-  """
+  '''
 
   # The runtime provides `:wasm`, so the compiler never sees it. Silencing the
   # warning here means code calling this module compiles without doing the same.
@@ -79,6 +104,9 @@ defmodule Popcorn.JS do
   @type message :: {:wasm, payload :: term()}
 
   @type run_opts :: [{:timeout, timeout()}]
+
+  defguardp is_extension_name(name)
+            when (is_atom(name) and name not in [nil, true, false]) or is_binary(name)
 
   @doc """
   Matches a `t:message/0` sent from JavaScript.
@@ -185,6 +213,33 @@ defmodule Popcorn.JS do
   end
 
   @doc """
+  Registers a JavaScript extension (see [Extensions](#module-extensions)).
+
+  `name` identifies the extension and is used to send messages with `send_extension/2`.
+  Registering another extension with the same name replaces the one before
+
+  `code` is a JS function which receives `args` (converted to JS values) and context.
+  `context.send(target, message)` sends messages back to Elixir. The context is the same
+  as in `run/3`.
+
+  `code` should return an [`Extension`](`t:JSLib.extension/0`). The extension is an object
+  with two (optional) handlers: `onMessage(message)`, that receives messages, and `onStop()`,
+  that should do any cleanup necessary.
+
+  ## Options
+
+  - `:timeout` - the reply timeout, or `:infinity`. Defaults to `5_000` ms.
+  """
+  @spec register_extension(atom() | String.t(), String.t(), map(), run_opts()) :: :ok
+  def register_extension(name, code, args \\ %{}, opts \\ [])
+      when is_extension_name(name) and is_binary(code) and is_map(args) do
+    case request("register_extension", %{name: name, code: code, args: args}, opts) do
+      {:ok, _} -> :ok
+      {:error, reason} -> raise Popcorn.JS.Error, reason: reason
+    end
+  end
+
+  @doc """
   Marks a binary to reach JavaScript as a `Uint8Array`, even when it's valid UTF-8.
 
   JavaScript otherwise receives binaries that are valid UTF-8 as strings.
@@ -205,6 +260,16 @@ defmodule Popcorn.JS do
   @spec send(term()) :: :ok
   def send(message) do
     bridge().send(message)
+  end
+
+  @doc """
+  Sends a message to the JavaScript extension registered as `name`.
+
+  See [Extensions](#module-extensions).
+  """
+  @spec send_extension(atom() | String.t(), term()) :: :ok
+  def send_extension(name, message) when is_extension_name(name) do
+    bridge().send(%{"_popcorn" => %{"t" => "extension", "name" => name, "payload" => message}})
   end
 
   defp request(name, args, opts) do

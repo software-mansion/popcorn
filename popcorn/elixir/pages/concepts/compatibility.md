@@ -16,7 +16,7 @@ Unsupported. All NIFs are statically linked to the VM at compilation time. This 
 
 ### `SharedArrayBuffer` and JavaScript evaluation
 
-The shared buffer is required for Popcorn to function. We also evaluate JavaScript as strings when running `Popcorn.JS.run/3`.
+The shared buffer is required for Popcorn to function. We also evaluate JavaScript as strings when running `Popcorn.JS.run/3` and `Popcorn.JS.register_extension/4`.
 
 You need to have the following headers set:
 
