@@ -70,6 +70,55 @@ export type DistTransport = (
   endpoint: DistEndpoint,
 ) => (event: DistNodeEvent | DistConnectionEvent) => void;
 
+/**
+ * JavaScript that the VM's code sends messages to by name, such as the
+ * JavaScript side of a library that needs the page. The library's
+ * `Popcorn.JS.run/3` function registers it with `registerExtension`, often as
+ * the library starts, and sends to it with `Popcorn.JS.send_extension/2`:
+ *
+ * ```elixir
+ * Popcorn.JS.run("""
+ * (_args, {registerExtension}) => {
+ *   const {send} = registerExtension("my_lib", {
+ *     onMessage: (message) => send("my_lib_server", {echo: message}),
+ *   });
+ * }
+ * """)
+ *
+ * Popcorn.JS.send_extension(:my_lib, "hello")
+ * ```
+ *
+ * {@link Extension.onMessage} receives the messages, rather than `onEvent`
+ * handlers. Messages to a name that nothing registered are dropped.
+ *
+ * An instance whose VM registered an extension can't restart with `boot()`:
+ * the next VM needs a new instance, from `Popcorn.init()`.
+ */
+export type Extension = {
+  /** Receives the VM's messages to the extension, in order. */
+  readonly onMessage?: (message: AnyValue) => void;
+  /**
+   * Called once when the extension stops: when the VM stops, however it stops,
+   * or when the VM's code registers another extension with its name.
+   */
+  readonly onStop?: () => void;
+};
+
+/** What `registerExtension` returns, for the {@link Extension} to use. */
+export type ExtensionContext = {
+  /**
+   * Sends a message to the VM's process registered as `name`, which receives
+   * `{wasm, Message}`. Uses the value conversions in {@link AnyValue}.
+   *
+   * Unlike `Popcorn.send`, works while the VM boots, and doesn't wait for
+   * delivery: messages to a process that isn't there are lost, as are messages
+   * once the extension stops.
+   *
+   * Throws `bridge:unserializable` if the message can't be converted.
+   */
+  readonly send: (name: string, message: AnyValue) => void;
+};
+
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */
 export type BeamTarget = { name: string } | { pid: Uint8Array };
 

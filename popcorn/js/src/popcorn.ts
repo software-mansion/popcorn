@@ -18,11 +18,14 @@ import type {
   DistEndpoint,
   DistNodeEvent,
   DistTransport,
+  Extension,
+  ExtensionContext,
   OtpErrorPayload,
   Pid,
   TtySize,
   VmRequest,
 } from "./types";
+import { Extensions } from "./extensions";
 import { base64ToBytes, check, objectWithKeys, unreachable } from "./utils";
 
 export { schedulers, type SchedulerOptions } from "./beam";
@@ -174,6 +177,7 @@ type TrySendFn = (
 type RunJsActions = {
   send: (target: string | Pid, payload?: AnyValue) => Promise<void>;
   trySend: TrySendFn;
+  registerExtension: (name: string, extension: Extension) => ExtensionContext;
 } & GenServer;
 type RunJsFn = (args: AnyValue, actions: RunJsActions) => AnyValue;
 
@@ -232,6 +236,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
   private distHandler:
     | ((event: DistNodeEvent | DistConnectionEvent) => void)
     | null = null;
+  private readonly extensions = new Extensions((name, message) =>
+    this.sendFromExtension(name, message),
+  );
   private readonly pendingSends = new Map<string, PendingSend>();
   private readonly pendingCalls = new Map<string, PendingCall>();
   private readonly readyWaiters: (() => void)[] = [];
@@ -377,6 +384,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
    *
    * boot() should be only called once. Calling it after VM shuts down
    * is deprecated, create a new instance with {@link init} instead.
+   * It throws if the VM registered an {@link Extension}.
    *
    * @returns This instance. Rejects on failure.
    *
@@ -393,6 +401,10 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
     const reboot = this.state.status === "closed";
     if (reboot) {
+      check(
+        !this.extensions.used,
+        "An instance whose VM registered extensions can't restart, create a new one with Popcorn.init() instead",
+      );
       console.warn(
         `${LOG_PREFIX} Restarting a stopped instance with boot() is deprecated, create a new one with Popcorn.init() instead`,
       );
@@ -658,6 +670,11 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     this.distHandler = transport(endpoint);
   }
 
+  private sendFromExtension(name: string, message: AnyValue): void {
+    const command = unwrap(this.serializeMessage({ name }, message));
+    sendBridgeReply(this.vmWorker, command);
+  }
+
   /**
    * Stops the worker and completes pending sends and calls with `vm:exited`.
    *
@@ -693,6 +710,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     this.vmWorker.terminate();
     this.assetsRelay?.close();
     this.assetsRelay = undefined;
+    this.extensions.stop();
     try {
       this.handleNodeChange(null);
     } finally {
@@ -728,6 +746,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         case "dist_node":
           this.handleNodeChange(envelope.payload as string | null);
           return;
+        case "extension":
+          this.emitExtensionMessage(envelope);
+          return;
         default:
           unreachable();
       }
@@ -758,6 +779,12 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
   private emitDistEvent(event: DistNodeEvent | DistConnectionEvent): void {
     this.distHandler?.(event);
+  }
+
+  private emitExtensionMessage(envelope: Record<"payload", unknown>): void {
+    const name = objectWithKeys(envelope, ["name"])?.name;
+    check(typeof name === "string");
+    this.extensions.deliver(name, envelope.payload);
   }
 
   private async handleRequest(request: VmRequest): Promise<void> {
@@ -970,6 +997,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         this.callBridge(target, payload, opts),
       tryCast: (target, payload, opts) =>
         this.castBridge(target, payload, opts),
+      registerExtension: (name, extension) =>
+        this.extensions.register(name, extension),
     };
     try {
       return await fn(run.args, actions);

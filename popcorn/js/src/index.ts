@@ -11,6 +11,8 @@ export type {
   DistEndpoint,
   DistNodeEvent,
   DistTransport,
+  Extension,
+  ExtensionContext,
   Pid,
   OtpErrorPayload,
   TtySize,
