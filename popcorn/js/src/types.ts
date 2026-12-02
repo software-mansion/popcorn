@@ -110,18 +110,10 @@ export type BeamEvent =
   | { type: "otp:stdin-consumed"; payload: number }
   | { type: "otp:error"; payload: OtpErrorPayload }
   | { type: "otp:message"; payload: AnyValue }
-  | { type: "otp:run_js"; payload: RunJsRequest }
-  | { type: "otp:await-ready"; payload: ReadyRequest }
+  | { type: "otp:request"; payload: VmRequest }
   | { type: "otp:tracked-value-delete"; payload: number };
 
-export type RunJsRequest = {
-  code: string;
-  args: AnyValue;
-  replyTo: Uint8Array;
-  return: "value" | "ref";
-};
-
-export type ReadyRequest = { replyTo: Uint8Array };
+export type VmRequest = { data?: AnyValue; replyTo: Uint8Array };
 
 /**
  * VM shutdown notification.

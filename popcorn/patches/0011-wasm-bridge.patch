@@ -1180,10 +1180,10 @@ index 3b672dc41a554cf7d5440ccfd94e85bd44b61d35..4e5efb04e7eb04556ff14dc3ba8e0d83
  	    ]},
 diff --git a/erts/preloaded/src/wasm.erl b/erts/preloaded/src/wasm.erl
 new file mode 100644
-index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7945981e2
+index 0000000000000000000000000000000000000000..6a4957405418f007f0f6eb0c695a68d9b0ccdb1b
 --- /dev/null
 +++ b/erts/preloaded/src/wasm.erl
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,159 @@
 +%%
 +%% %CopyrightBegin%
 +%%
@@ -1210,12 +1210,11 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +
 +%% on_load/0 is called explicitly from erl_init:start/2; do NOT use the
 +%% -on_load attribute (a preloaded module with one aborts the VM at boot).
-+-export([on_load/0, send/1, run_js/2, run_js/3, await_ready/0, await_ready/1,
-+         bytes/1, keep_alive/1]).
++-export([on_load/0, send/1, request/1, request/2, bytes/1, keep_alive/1]).
 +
 +-nifs([send_raw/1, materialize_ref/1, ref_key/1]).
 +
-+-define(RUN_JS_TIMEOUT, 5000).
++-define(REQUEST_TIMEOUT, 5000).
 +
 +%% Accepts more than a json:encode_value(): pids, bytes/1, tuples and
 +%% `{'__wasm_tracked_value__', _}` handles are encoded by encode_arg/2.
@@ -1226,52 +1225,26 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +    ?MODULE:keep_alive(Envelope),
 +    ok.
 +
-+%% Returns the decoded result, which may contain pids and, in `ref` mode, a
-+%% `{'__wasm_tracked_value__', _}` handle — so not strictly a json:decode_value().
-+-spec run_js(binary(), map()) -> term().
-+run_js(Code, Args) when is_binary(Code), is_map(Args) ->
-+    run_js(Code, Args, []).
++-spec request(term()) -> term().
++request(Message) ->
++    request(Message, []).
 +
-+-spec run_js(binary(), map(), proplists:proplist()) -> term().
-+run_js(Code, Args, Opts) when is_binary(Code), is_map(Args), is_list(Opts) ->
-+    Timeout = proplists:get_value(timeout, Opts, ?RUN_JS_TIMEOUT),
-+    Return = validate_return(proplists:get_value(return, Opts, value)),
++-spec request(term(), proplists:proplist()) -> term().
++request(Message, Opts) when is_list(Opts) ->
++    Timeout = proplists:get_value(timeout, Opts, ?REQUEST_TIMEOUT),
 +    Token = erlang:unique_integer(),
 +    ReplyTo = base64:encode(term_to_binary({self(), Token})),
-+    Envelope = #{type => run_js, code => Code, args => Args,
-+                 reply_to => ReplyTo, return => Return},
++    Envelope = #{type => request, data => Message, reply_to => ReplyTo},
 +    ok = send_raw(iolist_to_binary(json:encode(Envelope, fun encode_arg/2))),
 +    Reply = receive
-+                {wasm, {Token, Payload}} -> Payload
++                {wasm, {Token, Payload}} -> {ok, revive_refs(Payload)}
 +            after Timeout ->
 +                timeout
 +            end,
 +    ?MODULE:keep_alive(Envelope),
 +    case Reply of
-+        timeout -> error(run_js_timeout);
-+        ReplyPayload -> handle_run_js_reply(ReplyPayload)
-+    end.
-+
-+-spec await_ready() -> ok.
-+await_ready() ->
-+    await_ready([]).
-+
-+-spec await_ready(proplists:proplist()) -> ok.
-+await_ready(Opts) when is_list(Opts) ->
-+    Timeout = proplists:get_value(timeout, Opts, ?RUN_JS_TIMEOUT),
-+    Token = erlang:unique_integer(),
-+    ReplyTo = base64:encode(term_to_binary({self(), Token})),
-+    Envelope = #{type => await_ready, reply_to => ReplyTo},
-+    ok = send_raw(iolist_to_binary(json:encode(Envelope))),
-+    Reply = receive
-+                {wasm, {Token, true}} -> ok
-+            after Timeout ->
-+                timeout
-+            end,
-+    ?MODULE:keep_alive(Envelope),
-+    case Reply of
-+        timeout -> error(await_ready_timeout);
-+        ok -> ok
++        {ok, Value} -> Value;
++        timeout -> error(request_timeout)
 +    end.
 +
 +%% A binary that JavaScript receives as a Uint8Array, even if it's valid UTF-8,
@@ -1283,30 +1256,6 @@ index 0000000000000000000000000000000000000000..e14f418399baeed615e07237d5b37cb7
 +-spec keep_alive(Term) -> Term when Term :: term().
 +keep_alive(Term) ->
 +    Term.
-+
-+%% `value` transports the decoded result; `ref` tracks the whole result and
-+%% returns one opaque handle. Invalid options are programmer errors and fail loud.
-+validate_return(value) -> value;
-+validate_return(ref) -> ref.
-+
-+handle_run_js_reply(#{<<"ok">> := true, <<"value">> := Value}) ->
-+    revive_refs(Value);
-+handle_run_js_reply(#{<<"ok">> := true}) ->
-+    null;
-+handle_run_js_reply(#{<<"ok">> := false,
-+                      <<"error">> := #{<<"unserializable">> := Reason}}) ->
-+    error({run_js, {unserializable, unserializable_reason(Reason)}});
-+handle_run_js_reply(#{<<"ok">> := false, <<"error">> := Reason})
-+  when is_binary(Reason) ->
-+    error({run_js, Reason}).
-+
-+%% Map the codec's stable reasons to known atoms; never build atoms from
-+%% arbitrary JavaScript strings.
-+unserializable_reason(<<"cyclic-object">>) -> cyclic_object;
-+unserializable_reason(<<"non-plain-object">>) -> non_plain_object;
-+unserializable_reason(<<"lossy-int">>) -> lossy_int;
-+unserializable_reason(<<"non-finite-float">>) -> non_finite_float;
-+unserializable_reason(<<"unsupported">>) -> unsupported.
 +
 +encode_arg(nil, Encoder) ->
 +    json:encode_value(null, Encoder);

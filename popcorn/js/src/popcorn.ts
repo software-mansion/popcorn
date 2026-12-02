@@ -20,8 +20,8 @@ import type {
   DistTransport,
   OtpErrorPayload,
   Pid,
-  RunJsRequest,
   TtySize,
+  VmRequest,
 } from "./types";
 import { base64ToBytes, check, objectWithKeys, unreachable } from "./utils";
 
@@ -234,12 +234,11 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     | null = null;
   private readonly pendingSends = new Map<string, PendingSend>();
   private readonly pendingCalls = new Map<string, PendingCall>();
-  private readonly readyWaiters: Uint8Array[] = [];
+  private readonly readyWaiters: (() => void)[] = [];
   private callSeq = 0;
   private readonly trackedValues = new Map<number, TrackedEntry>();
   private trackedKeySeq = 0;
   private io = createIoState();
-  private vmReady = false;
 
   /** Calls a GenServer and returns its reply. See {@link tryCall} for a result instead of throwing. */
   public async call(
@@ -279,17 +278,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       case "otp:message":
         this.emit(this.reviveHandles(data.payload));
         return;
-      case "otp:run_js":
-        this.vmReady = true;
-        this.runJs(data.payload).catch((error: unknown) => {
-          check(error instanceof Error);
-          const payload = { ok: false, error: error.toString() };
-          this.sendRunJsReply(data.payload, payload);
-          throw error;
-        });
-        return;
-      case "otp:await-ready":
-        this.handleReadyRequest(data.payload.replyTo);
+      case "otp:request":
+        void this.handleRequest(data.payload);
         return;
       case "otp:tracked-value-delete":
         this.deleteTrackedValue(data.payload);
@@ -604,17 +594,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       return { ok: false, error: err("bridge:invalid-target", {}) };
     }
 
-    const tracked: PendingTracked[] = [];
-    const command = serializeSendPayload(
-      target,
-      payload ?? {},
-      this.handleMapper(tracked),
-    );
+    const command = this.serializeMessage(target, payload ?? {});
     if (!command.ok) {
       return command;
-    }
-    for (const { key, value, cleanup } of tracked) {
-      this.trackedValues.set(key, { value, cleanup });
     }
 
     const requestId = this.nextRequestId();
@@ -696,7 +678,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     }
 
     this.state = { status: "closed", error };
-    this.vmReady = false;
     this.readyWaiters.length = 0;
     for (const resolve of this.pendingSends.values()) {
       resolve({ ok: false, error });
@@ -777,6 +758,30 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
   private emitDistEvent(event: DistNodeEvent | DistConnectionEvent): void {
     this.distHandler?.(event);
+  }
+
+  private async handleRequest(request: VmRequest): Promise<void> {
+    let reply: AnyValue;
+    try {
+      const value = await this.answer(this.reviveHandles(request.data));
+      reply = { ok: true, value: value ?? null };
+    } catch (error) {
+      reply = { ok: false, error: String(error) };
+    }
+    this.sendReply(request.replyTo, reply);
+  }
+
+  private async answer(message: unknown): Promise<unknown> {
+    const request = objectWithKeys(message, ["name", "args"]);
+    switch (request?.name) {
+      case "run_js":
+        return await this.runJs(request.args);
+      case "await_ready":
+        await this.whenBooted();
+        return true;
+      default:
+        throw new Error(`Unknown request: ${String(request?.name)}`);
+    }
   }
 
   private completeCall(id: string, payload: unknown): void {
@@ -946,54 +951,46 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     return `call:${this.callSeq}`;
   }
 
-  private async runJs(request: RunJsRequest): Promise<void> {
-    let payload: AnyValue;
+  private async runJs(request: unknown): Promise<unknown> {
+    const run = objectWithKeys(request, ["code", "args", "return"]);
+    check(
+      typeof run?.code === "string" &&
+        (run.return === "value" || run.return === "ref"),
+    );
+    const fn = this.jsWithCurrentEnv(run.code);
+    assertRunJsFn(fn);
+    const actions: RunJsActions = {
+      send: async (target, payload) => {
+        unwrap(await this.sendBridge(target, payload));
+      },
+      call: async (target, payload, opts) =>
+        unwrap(await this.callBridge(target, payload, opts)),
+      cast: async (target, payload, opts) => {
+        unwrap(await this.castBridge(target, payload, opts));
+      },
+      trySend: (target, payload) => this.sendBridge(target, payload),
+      tryCall: (target, payload, opts) =>
+        this.callBridge(target, payload, opts),
+      tryCast: (target, payload, opts) =>
+        this.castBridge(target, payload, opts),
+    };
     try {
-      const fn = this.jsWithCurrentEnv(request.code);
-      assertRunJsFn(fn);
-      const args = this.reviveHandles(request.args);
-      check(this.vmReady);
-      const actions: RunJsActions = {
-        send: async (target, payload) => {
-          unwrap(await this.sendBridge(target, payload));
-        },
-        call: async (target, payload, opts) =>
-          unwrap(await this.callBridge(target, payload, opts)),
-        cast: async (target, payload, opts) => {
-          unwrap(await this.castBridge(target, payload, opts));
-        },
-        trySend: (target, payload) => this.sendBridge(target, payload),
-        tryCall: (target, payload, opts) =>
-          this.callBridge(target, payload, opts),
-        tryCast: (target, payload, opts) =>
-          this.castBridge(target, payload, opts),
-      };
-      const result = await fn(args, actions);
-      const value = request.return === "ref" ? this.asRef(result) : result;
-      payload = { ok: true, value: value ?? null };
+      const result = await fn(run.args, actions);
+      return run.return === "ref" ? this.asRef(result) : result;
     } catch (error) {
-      check(
-        error instanceof Error,
+      if (error instanceof Error) throw error;
+      const misuse = new Error(
         `JS.run/3 must throw an Error instance. Received: ${String(error)}`,
       );
-      payload = { ok: false, error: error.toString() };
+      reportError(misuse);
+      throw misuse;
     }
-
-    this.sendRunJsReply(request, payload);
   }
 
-  private sendRunJsReply(request: RunJsRequest, payload: AnyValue): void {
-    const target = { pid: request.replyTo };
-    const tracked: PendingTracked[] = [];
-    const command = serializeSendPayload(
-      target,
-      payload,
-      this.handleMapper(tracked),
-    );
+  private sendReply(replyTo: Uint8Array, payload: AnyValue): void {
+    const target = { pid: replyTo };
+    const command = this.serializeMessage(target, payload);
     if (command.ok) {
-      for (const { key, value, cleanup } of tracked) {
-        this.trackedValues.set(key, { value, cleanup });
-      }
       sendBridgeReply(this.vmWorker, command.data);
       return;
     }
@@ -1006,24 +1003,15 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     sendBridgeReply(this.vmWorker, failure.data);
   }
 
-  private handleReadyRequest(replyTo: Uint8Array): void {
-    if (this.state.status === "booted") {
-      this.sendReadyReply(replyTo);
-      return;
-    }
+  private async whenBooted(): Promise<void> {
+    if (this.state.status === "booted") return;
     check(this.state.status === "booting");
-    this.readyWaiters.push(replyTo);
+    await new Promise<void>((resolve) => this.readyWaiters.push(resolve));
   }
 
   private flushReadyWaiters(): void {
-    for (const replyTo of this.readyWaiters) this.sendReadyReply(replyTo);
+    for (const resolve of this.readyWaiters) resolve();
     this.readyWaiters.length = 0;
-  }
-
-  private sendReadyReply(replyTo: Uint8Array): void {
-    const message = serializeSendPayload({ pid: replyTo }, true);
-    check(message.ok);
-    sendBridgeReply(this.vmWorker, message.data);
   }
 
   private asRef(value: unknown): unknown {
@@ -1125,6 +1113,24 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       }
       return value;
     };
+  }
+
+  private serializeMessage(
+    target: BeamTarget,
+    payload: AnyValue,
+  ): Result<BeamSendPayload, "bridge:unserializable"> {
+    const tracked: PendingTracked[] = [];
+    const command = serializeSendPayload(
+      target,
+      payload,
+      this.handleMapper(tracked),
+    );
+    if (command.ok) {
+      for (const { key, value, cleanup } of tracked) {
+        this.trackedValues.set(key, { value, cleanup });
+      }
+    }
+    return command;
   }
 
   private deleteTrackedValue(key: number): void {
