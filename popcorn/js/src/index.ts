@@ -3,7 +3,12 @@ export { PopcornError } from "./errors";
 export { a, atom, t, tuple } from "./etf";
 export { Popcorn, schedulers } from "./popcorn";
 export { createDistributionRelay } from "./distribution";
-export type { PopcornOpts, SchedulerOptions, GenServer } from "./popcorn";
+export type {
+  ExtensionContext,
+  GenServer,
+  PopcornOpts,
+  SchedulerOptions,
+} from "./popcorn";
 export type { PopcornEvent } from "./events";
 export type {
   AnyValue,
@@ -11,6 +16,7 @@ export type {
   DistEndpoint,
   DistNodeEvent,
   DistTransport,
+  Extension,
   Pid,
   OtpErrorPayload,
   TtySize,

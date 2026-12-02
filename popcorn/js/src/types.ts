@@ -70,6 +70,41 @@ export type DistTransport = (
   endpoint: DistEndpoint,
 ) => (event: DistNodeEvent | DistConnectionEvent) => void;
 
+/**
+ * JavaScript that the VM's code sends messages to by name, such as the
+ * JavaScript side of a library that needs the page. The library registers it
+ * with `Popcorn.JS.register_extension/4`, often as it starts, and sends to it
+ * with `Popcorn.JS.send_extension/2`:
+ *
+ * ```elixir
+ * Popcorn.JS.register_extension(:my_lib, """
+ * (_args, {send}) => ({
+ *   onMessage: (message) => send("my_lib_server", {echo: message}),
+ * })
+ * """)
+ *
+ * Popcorn.JS.send_extension(:my_lib, "hello")
+ * ```
+ *
+ * The extension's code is a function of `register_extension`'s `args` and an
+ * `ExtensionContext`, which returns the extension.
+ * {@link Extension.onMessage} receives the messages, rather than `onEvent`
+ * handlers. Messages to a name that nothing registered are dropped. The
+ * extension sends to the VM with the context's `send`.
+ *
+ * An instance whose VM registered an extension can't restart with `boot()`:
+ * the next VM needs a new instance, from `Popcorn.init()`.
+ */
+export type Extension = {
+  /** Receives the VM's messages to the extension, in order. */
+  readonly onMessage?: (message: AnyValue) => void;
+  /**
+   * Called once when the extension stops: when the VM stops, however it stops,
+   * or when the VM's code registers another extension with its name.
+   */
+  readonly onStop?: () => void;
+};
+
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */
 export type BeamTarget = { name: string } | { pid: Uint8Array };
 
