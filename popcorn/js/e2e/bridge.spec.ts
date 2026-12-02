@@ -313,7 +313,7 @@ test.describe("events", () => {
       end,
       Args = #{bytes => <<0, 128, 255>>, text => <<"żółw"/utf8>>, big => 9007199254740993},
       #{<<"bytes">> := <<0, 128, 255>>, <<"text">> := <<"żółw"/utf8>>,
-        <<"big">> := 9007199254740993} = wasm:run_js(<<"args => args">>, Args),
+        <<"big">> := 9007199254740993} = 'Elixir.Popcorn.JS':'run!'(<<"args => args">>, Args),
       ok = wasm:send(#{run_js_bytes => true}),
       receive stop -> ok end.
     `),
@@ -358,7 +358,7 @@ test.describe("events", () => {
                                   empty => wasm:bytes(<<>>),
                                   nested => [wasm:bytes(<<"a">>), <<"a">>]}}),
       Check = <<"async ({text, other}) => [text instanceof Uint8Array, Array.from(text), typeof other]">>,
-      ok = wasm:send(#{run_js_bytes => wasm:run_js(Check, #{text => wasm:bytes(Text), other => Text})}),
+      ok = wasm:send(#{run_js_bytes => 'Elixir.Popcorn.JS':'run!'(Check, #{text => wasm:bytes(Text), other => Text})}),
       ok = wasm:send(#{not_binary => element(1, catch wasm:bytes("charlist"))}),
       receive stop -> ok end.
     `),
@@ -398,7 +398,7 @@ test.describe("events", () => {
           ExtendedSet = 'Elixir.MapSet':put(Set, 2),
           3 = 'Elixir.MapSet':size(ExtendedSet),
           #{<<"key">> := 42} = Map,
-          Returned = wasm:run_js(<<"args => args">>, #{date => DateTime, set => Set}),
+          Returned = 'Elixir.Popcorn.JS':'run!'(<<"args => args">>, #{date => DateTime, set => Set}),
           #{<<"date">> := DateTime, <<"set">> := Set} = Returned,
           ok = wasm:send(#{containers => true})
       end,
@@ -584,12 +584,12 @@ test.describe("run_js", () => {
   test("values", async ({ otp }) => {
     const boot = await otp.tryBoot(
       evalOpts(`
-          Sync = wasm:run_js(<<"({a, b}) => a + b">>, #{a => 1, b => 2}),
-          Async = wasm:run_js(
+          Sync = 'Elixir.Popcorn.JS':'run!'(<<"({a, b}) => a + b">>, #{a => 1, b => 2}),
+          Async = 'Elixir.Popcorn.JS':'run!'(
             <<"async ({a, b}) => a + b">>,
             #{a => 2, b => 5}
           ),
-          Nested = wasm:run_js(
+          Nested = 'Elixir.Popcorn.JS':'run!'(
             <<"({missing}) => ({a: 1, nested: {b: [2, 3]}, flag: missing === null, missing})">>,
             #{missing => nil},
             [{return, value}]
@@ -610,28 +610,14 @@ test.describe("run_js", () => {
     const browserError = page.waitForEvent("pageerror");
     const boot = await otp.tryBoot(
       evalOpts(`
-          Timeout = try
-            wasm:run_js(<<"() => new Promise(() => {})">>, #{}, [{timeout, 0}])
-          catch
-            error:run_js_timeout -> timeout
-          end,
-          Thrown = try
-            wasm:run_js(<<"() => { throw new Error('boom') }">>, #{})
-          catch
-            error:{run_js, Message} -> Message
-          end,
-          Assertion = try
-            wasm:run_js(<<"() => { throw 'boom' }">>, #{}, [{timeout, infinity}])
-          catch
-            error:{run_js, AssertionMessage} -> AssertionMessage
-          end,
-          Unserializable = try
-            wasm:run_js(<<"() => () => 1">>, #{})
-          catch
-            error:{run_js, {unserializable, Reason}} -> Reason
-          end,
+          Run = fun 'Elixir.Popcorn.JS':run/3,
+          {error, Timeout} = Run(<<"() => new Promise(() => {})">>, #{}, [{timeout, 0}]),
+          {error, {js, Thrown}} = Run(<<"() => { throw new Error('boom') }">>, #{}, []),
+          {error, {js, Assertion}} =
+            Run(<<"() => { throw 'boom' }">>, #{}, [{timeout, infinity}]),
+          {error, {js, {unserializable, Unserializable}}} = Run(<<"() => () => 1">>, #{}, []),
           Invalid = try
-            wasm:run_js(<<"() => 1">>, #{}, [{return, bogus}])
+            Run(<<"() => 1">>, #{}, [{return, bogus}])
           catch
             error:function_clause -> invalid_option
           end,
@@ -657,6 +643,38 @@ test.describe("run_js", () => {
     expect((await browserError).message).toBe(
       "JS.run/3 must throw an Error instance. Received: boom",
     );
+  });
+});
+
+test.describe("request", () => {
+  test("replies", async ({ otp }) => {
+    const boot = await otp.tryBoot(
+      evalOpts(`
+          #{<<"ok">> := true, <<"value">> := Tracked} = wasm:request(#{
+            name => run_js,
+            args => #{code => <<"() => new TrackedValue({})">>, args => #{}, return => value}
+          }),
+          Unknown = wasm:request(#{name => nope, args => #{}}),
+          Timeout = try
+            wasm:request(#{name => nope, args => #{}}, [{timeout, 0}])
+          catch
+            error:request_timeout -> timeout
+          end,
+          ok = wasm:send(#{
+            tracked => element(1, Tracked),
+            unknown => Unknown,
+            timeout => Timeout
+          }).
+        `),
+    );
+    assert(boot.ok);
+
+    expect(await otp.waitForEvent("tracked")).toEqual({
+      // The page's tracked values are handles in the replies
+      tracked: "__wasm_tracked_value__",
+      unknown: { ok: false, error: "Error: Unknown request: nope" },
+      timeout: "timeout",
+    });
   });
 });
 

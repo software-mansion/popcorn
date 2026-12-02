@@ -143,7 +143,7 @@ function message(error: SerializedError): string {
           return `Failed to load ${error.data.kind}: '${error.data.url}': ${error.data.reason}`;
       }
     case "runtime:eval-unavailable":
-      return "JS eval is unavailable; run_js requires a Content-Security-Policy that allows 'unsafe-eval'";
+      return "JS eval is unavailable; Popcorn.JS.run/3 requires a Content-Security-Policy that allows 'unsafe-eval'";
     default:
       unreachable(error);
   }

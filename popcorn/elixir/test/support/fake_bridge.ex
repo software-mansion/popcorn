@@ -2,37 +2,47 @@ defmodule Popcorn.JS.FakeBridge do
   @moduledoc false
   # Stands in for the runtime's `:wasm` module, which only exists in the
   # browser, so `Popcorn.JS` can be tested on the host. Raises what the real
-  # one raises. See `wasm.erl`.
+  # one raises (see `wasm.erl`), and replies to requests as Popcorn's
+  # JavaScript would.
   #
   # `Popcorn.Fetch`'s JavaScript is not executed; instead a canned response set
   # with `stub_fetch/1` is pushed into the target's mailbox in the shape the
   # real bridge delivers.
 
-  def await_ready(opts) do
+  def request(%{name: "await_ready"}, opts) do
     Process.put(:await_ready_opts, opts)
-    if opts[:timeout] == 0, do: :erlang.error(:await_ready_timeout)
-    :ok
+    if opts[:timeout] == 0, do: :erlang.error(:request_timeout)
+    ok(true)
   end
 
-  def run_js(_code, %{mode: :timeout}, _opts), do: :erlang.error(:run_js_timeout)
-  def run_js(_code, %{mode: :js_error}, _opts), do: :erlang.error({:run_js, "TypeError: x"})
-  def run_js(_code, %{mode: :badarg}, _opts), do: :erlang.error(:badarg)
-  def run_js(_code, %{mode: :raise}, _opts), do: raise("boom")
+  def request(%{name: "run_js", args: run}, opts), do: run_js(run, opts)
 
-  def run_js(_code, %{popcorn_fetch: id} = args, _opts) do
+  defp run_js(%{args: %{mode: :timeout}}, _opts), do: :erlang.error(:request_timeout)
+  defp run_js(%{args: %{mode: :js_error}}, _opts), do: error("TypeError: x")
+
+  defp run_js(%{args: %{mode: :unserializable}}, _opts),
+    do: error(%{"unserializable" => "lossy-int"})
+
+  defp run_js(%{args: %{mode: :badarg}}, _opts), do: :erlang.error(:badarg)
+  defp run_js(%{args: %{mode: :raise}}, _opts), do: raise("boom")
+
+  defp run_js(%{args: %{popcorn_fetch: id} = args}, _opts) do
     Process.put(:fetch_request, args)
     Enum.each(events(id), &Kernel.send(args.target, {:wasm, &1}))
-    {:__wasm_tracked_value__, {self(), make_ref()}}
+    ok({:__wasm_tracked_value__, {self(), make_ref()}})
   end
 
   # Any process can abort a fetch, such as the relay of Req's `:self` mode, so
   # the process that started it learns it from a message
-  def run_js(_code, %{controller: {:__wasm_tracked_value__, {starter, _ref}}}, _opts) do
+  defp run_js(%{args: %{controller: {:__wasm_tracked_value__, {starter, _ref}}}}, _opts) do
     Kernel.send(starter, {__MODULE__, :fetch_aborted})
-    nil
+    ok(nil)
   end
 
-  def run_js(_code, args, opts), do: %{"args" => args, "opts" => opts}
+  defp run_js(run, opts), do: ok(%{"args" => run.args, "return" => run.return, "opts" => opts})
+
+  defp ok(value), do: %{"ok" => true, "value" => value}
+  defp error(reason), do: %{"ok" => false, "error" => reason}
 
   def bytes(binary), do: {:__wasm_bytes__, binary}
 
