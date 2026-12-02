@@ -39,7 +39,7 @@ defmodule Popcorn.JS.FakeBridge do
     ok(nil)
   end
 
-  defp run_js(run, opts), do: ok(%{"args" => run.args, "return" => run.return, "opts" => opts})
+  defp run_js(run, opts), do: ok(%{"args" => run.args, "opts" => opts})
 
   defp ok(value), do: %{"ok" => true, "value" => value}
   defp error(reason), do: %{"ok" => false, "error" => reason}

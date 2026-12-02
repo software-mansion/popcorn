@@ -591,8 +591,7 @@ test.describe("run_js", () => {
           ),
           Nested = 'Elixir.Popcorn.JS':'run!'(
             <<"({missing}) => ({a: 1, nested: {b: [2, 3]}, flag: missing === null, missing})">>,
-            #{missing => nil},
-            [{return, value}]
+            #{missing => nil}
           ),
           ok = wasm:send(#{sync => Sync, async => Async, nested => Nested}).
         `),
@@ -616,17 +615,11 @@ test.describe("run_js", () => {
           {error, {js, Assertion}} =
             Run(<<"() => { throw 'boom' }">>, #{}, [{timeout, infinity}]),
           {error, {js, {unserializable, Unserializable}}} = Run(<<"() => () => 1">>, #{}, []),
-          Invalid = try
-            Run(<<"() => 1">>, #{}, [{return, bogus}])
-          catch
-            error:function_clause -> invalid_option
-          end,
           ok = wasm:send(#{
             timeout => Timeout,
             thrown => Thrown,
             assertion => Assertion,
-            unserializable => Unserializable,
-            invalid => Invalid
+            unserializable => Unserializable
           }).
         `),
     );
@@ -638,7 +631,6 @@ test.describe("run_js", () => {
       assertion:
         "Error: JS.run/3 must throw an Error instance. Received: boom",
       unserializable: "unsupported",
-      invalid: "invalid_option",
     });
     expect((await browserError).message).toBe(
       "JS.run/3 must throw an Error instance. Received: boom",
@@ -652,7 +644,7 @@ test.describe("request", () => {
       evalOpts(`
           #{<<"ok">> := true, <<"value">> := Tracked} = wasm:request(#{
             name => run_js,
-            args => #{code => <<"() => new TrackedValue({})">>, args => #{}, return => value}
+            args => #{code => <<"() => new TrackedValue({})">>, args => #{}}
           }),
           Unknown = wasm:request(#{name => nope, args => #{}}),
           Timeout = try
