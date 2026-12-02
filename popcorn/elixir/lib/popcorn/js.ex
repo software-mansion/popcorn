@@ -170,12 +170,8 @@ defmodule Popcorn.JS do
   @spec run(String.t(), map(), run_opts()) ::
           {:ok, term()} | {:error, :timeout | {:js, term()}}
   def run(code, args \\ %{}, opts \\ []) when is_binary(code) and is_map(args) do
-    # `return: :ref` makes the result a tracked value, as `new TrackedValue(result)` would
-    {return, opts} = Keyword.pop(opts, :return, :value)
-    request("run_js", %{code: code, args: args, return: validate_return(return)}, opts)
+    request("run_js", %{code: code, args: args}, opts)
   end
-
-  defp validate_return(return) when return in [:value, :ref], do: return
 
   @doc """
   See `run/3`.

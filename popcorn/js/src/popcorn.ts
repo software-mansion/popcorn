@@ -952,11 +952,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
   }
 
   private async runJs(request: unknown): Promise<unknown> {
-    const run = objectWithKeys(request, ["code", "args", "return"]);
-    check(
-      typeof run?.code === "string" &&
-        (run.return === "value" || run.return === "ref"),
-    );
+    const run = objectWithKeys(request, ["code", "args"]);
+    check(typeof run?.code === "string");
     const fn = this.jsWithCurrentEnv(run.code);
     assertRunJsFn(fn);
     const actions: RunJsActions = {
@@ -975,8 +972,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         this.castBridge(target, payload, opts),
     };
     try {
-      const result = await fn(run.args, actions);
-      return run.return === "ref" ? this.asRef(result) : result;
+      return await fn(run.args, actions);
     } catch (error) {
       if (error instanceof Error) throw error;
       const misuse = new Error(
@@ -1012,11 +1008,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
   private flushReadyWaiters(): void {
     for (const resolve of this.readyWaiters) resolve();
     this.readyWaiters.length = 0;
-  }
-
-  private asRef(value: unknown): unknown {
-    if (value instanceof this.TrackedValue) return value;
-    return new this.TrackedValue(value);
   }
 
   private jsWithCurrentEnv(code: string): unknown {

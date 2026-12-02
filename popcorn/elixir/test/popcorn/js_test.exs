@@ -43,10 +43,8 @@ defmodule Popcorn.JSTest do
     setup :use_fake_bridge
 
     test "wraps the bridge result in :ok and forwards args and opts" do
-      assert {:ok, %{"args" => %{n: 1}, "return" => :value, "opts" => [timeout: 10]}} =
+      assert {:ok, %{"args" => %{n: 1}, "opts" => [timeout: 10]}} =
                JS.run("f", %{n: 1}, timeout: 10)
-
-      assert {:ok, %{"return" => :ref, "opts" => []}} = JS.run("f", %{}, return: :ref)
     end
 
     test "translates a bridge timeout" do
@@ -70,7 +68,6 @@ defmodule Popcorn.JSTest do
     test "rejects invalid arguments loudly" do
       assert_raise FunctionClauseError, fn -> JS.run("f", :not_a_map) end
       assert_raise FunctionClauseError, fn -> JS.run(:not_a_binary, %{}) end
-      assert_raise FunctionClauseError, fn -> JS.run("f", %{}, return: :bogus) end
     end
   end
 
