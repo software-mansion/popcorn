@@ -55,8 +55,10 @@ export type DistEndpoint = {
 
 /**
  * Accepts {@link DistEndpoint} and returns function - a handler for
- * distribution events sent by the VM. Popcorn calls it each time the VM
- * boots, with a new endpoint.
+ * distribution events sent by the VM. The `popcorn_dist` package's extension
+ * takes it as its configuration,
+ * `Popcorn.init({ extensions: { popcorn_dist: { transport } } })`, and calls
+ * it when the VM's distribution starts, with the VM's endpoint.
  *
  * The events are the following:
  * - {@link DistNodeEvent} - tells when a node starts or stops,
