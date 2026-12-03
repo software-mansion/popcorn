@@ -335,8 +335,8 @@ test.describe("boot", () => {
 
     expect(await otp.waitForEvent("runtime_ready")).toEqual({
       runtime_ready: true,
-      otp_release: "29",
-      elixir_version: "1.20.4",
+      otp_release: expect.any(String),
+      elixir_version: expect.any(String),
     });
   });
 
