@@ -46,4 +46,5 @@ We also have `Pid` values which are terms accessible from JavaScript. They're us
 ## Extensions
 
 Popcorn extensions allow registering a piece of JS code from Elixir code and communicating with it directly.
-They're especially useful for building libraries on top of Popcorn. See [Popcorn.JS#Extensions](Popcorn.JS.html#module-extensions) for details.
+They're especially useful for building libraries on top of Popcorn. See [Popcorn.JS#Extensions](Popcorn.JS.html#module-extensions) for details. `popcorn_extensions` package provides some useful, ready-to-use
+extensions, like distribution support.

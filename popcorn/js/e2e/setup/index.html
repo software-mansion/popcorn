@@ -7,8 +7,13 @@
     </head>
     <body>
         <script type="module">
-            import { atom, createDistributionRelay, Popcorn, tuple } from "@swmansion/popcorn";
-            window.popcorn = { atom, tuple, createDistributionRelay };
+            import {
+                atom,
+                extensionSharedState,
+                Popcorn,
+                tuple,
+            } from "@swmansion/popcorn";
+            window.popcorn = { atom, extensionSharedState, tuple };
             window.Popcorn = Popcorn;
         </script>
     </body>
