@@ -1,6 +1,7 @@
 export { PopcornError } from "./errors";
 
 export { a, atom, t, tuple } from "./etf";
+export { extensionSharedState } from "./extensions";
 export { Popcorn, schedulers } from "./popcorn";
 export { createDistributionRelay } from "./distribution";
 export type {
@@ -17,6 +18,7 @@ export type {
   DistNodeEvent,
   DistTransport,
   Extension,
+  ExtensionSharedState,
   Pid,
   OtpErrorPayload,
   TtySize,

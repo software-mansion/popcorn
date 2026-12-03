@@ -121,6 +121,13 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
   /** Receives BEAM message payloads, including messages sent during startup. */
   onEvent?: (event: PopcornEvent) => void;
   /**
+   * The configuration of the extensions that the VM registers, by name: each
+   * {@link Extension} gets its own as {@link ExtensionContext.config}. It can
+   * be any value, functions included, as it doesn't go to the VM. The instance
+   * reads the object's own keys as it's created.
+   */
+  extensions?: Readonly<Record<string, unknown>>;
+  /**
    * Transport for connecting VM's Erlang distribution to other nodes.
    * See {@link DistTransport}.
    *
@@ -184,7 +191,9 @@ type CreateExtensionFn = (args: AnyValue, context: ExtensionContext) => unknown;
  * What an {@link Extension}'s function gets next to its `args`. See
  * `Popcorn.JS.register_extension/4`.
  */
-export type ExtensionContext = RunJsActions;
+export type ExtensionContext = RunJsActions & {
+  readonly config: unknown;
+};
 
 type CallOpts = { timeoutMs?: number; proxy?: string };
 type PendingCall = {
@@ -250,7 +259,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
   private distHandler:
     | ((event: DistNodeEvent | DistConnectionEvent) => void)
     | null = null;
-  private readonly extensions = new Extensions();
+  private readonly extensions: Extensions;
   private readonly pendingSends = new Map<string, PendingSend>();
   private readonly pendingCalls = new Map<string, PendingCall>();
   private readonly readyWaiters: (() => void)[] = [];
@@ -341,6 +350,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     const { maxMemory, ...beam } = opts.beam ?? {};
     this.maxMemoryBytes = resolveMaxMemory(maxMemory);
     this.opts = { ...opts, beam };
+    this.extensions = new Extensions(opts.extensions);
     this.ttySize = { ...ttySize };
     this.onStdout = opts.onStdout;
     this.onStderr = opts.onStderr;
@@ -1018,8 +1028,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     const { name, code, args } = registration;
     const create = this.jsWithCurrentEnv(code);
     assertCreateExtensionFn(create);
-    this.extensions.register(name, () =>
-      create(args, Object.freeze(this.runJsActions())),
+    this.extensions.register(name, (config) =>
+      create(args, Object.freeze({ ...this.runJsActions(), config })),
     );
   }
 

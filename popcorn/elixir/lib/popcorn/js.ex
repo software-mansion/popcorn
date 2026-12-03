@@ -68,6 +68,22 @@ defmodule Popcorn.JS do
 
   See `register_extension/4` and `send_extension/2` for details.
 
+  The page can configure an extension with the `extensions` option of
+  [`Popcorn.init`](`JSLib.Popcorn.init/1`), by name:
+
+  ```
+  Popcorn.init({extensions: {my_lib: {endpoint: "/api"}}})
+  ```
+
+  Then, the extension's function gets its configuration as `config`:
+
+  ```
+  (_args, {config}) => ({onMessage: ...})
+  ```
+
+  For extensions that share state between Popcorn instances, you can use
+  [`extensionSharedState`](`JSLib.extensionSharedState/1`).
+
   ## Outside the browser
 
   Use `available?/0` to check if your code is running natively or in the browser.
@@ -219,7 +235,9 @@ defmodule Popcorn.JS do
   Registering another extension with the same name replaces the one before
 
   `code` is a JS function which receives `args` (converted to JS values) and context.
-  `context.send(target, message)` sends messages back to Elixir. The context is the same
+  `context.send(target, message)` sends messages back to Elixir, and `context.config`
+  contains the extension's configuration passed through
+  [`Popcorn.init()`](`JSLib.Popcorn.init/1`). Except `config`, the context is the same
   as in `run/3`.
 
   `code` should return an [`Extension`](`t:JSLib.extension/0`). The extension is an object
