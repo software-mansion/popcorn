@@ -27,8 +27,8 @@ at [localhost:4000](http://localhost:4000) too, or at another port, as with
 Livebook's links too, like `/import?url=…`.
 
 `mix cook` cooks `public/` as `mix popcorn.dev` does, without serving it. The
-demo deployment, `docker/livebook.Dockerfile`, serves it with nginx, configured
-like `serve.exs` in `docker/livebook.nginx.conf`. It also sets the Sentry DSN,
+demo deployment, `docker/popbook.Dockerfile`, serves it with nginx, configured
+like `serve.exs` in `docker/popbook.nginx.conf`. It also sets the Sentry DSN,
 environment and release of `public/index.html` from its `SENTRY_DSN`,
 `SENTRY_MODE` and `APP_VERSION` build arguments. With a DSN, `public/sentry.js`
 reports the shell page's JavaScript errors, Livebook's VM's crashes and the VMs

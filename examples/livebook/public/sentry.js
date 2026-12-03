@@ -1,4 +1,4 @@
-// Reports the example's failures to Sentry, once docker/livebook.Dockerfile has
+// Reports the example's failures to Sentry, once docker/popbook.Dockerfile has
 // set a DSN in index.html: the shell page's JavaScript errors, Livebook's VM's
 // crashes, and the VMs that boot or don't.
 //
@@ -46,7 +46,7 @@ function init(Sentry, dsn) {
     release: setting("release"),
     sendDefaultPii: false,
     integrations: (defaults) => defaults.filter(({ name }) => name !== "Breadcrumbs"),
-    initialScope: { tags: { app: "livebook" } },
+    initialScope: { tags: { app: "popbook" } },
     beforeSend: scrub,
   });
   return Sentry;

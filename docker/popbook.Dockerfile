@@ -35,6 +35,6 @@ RUN sed -i \
       public/index.html
 
 FROM nginx:alpine AS runtime
-COPY --from=build_livebook /build/popcorn/docker/livebook.nginx.conf /etc/nginx/nginx.conf
+COPY --from=build_livebook /build/popcorn/docker/popbook.nginx.conf /etc/nginx/nginx.conf
 COPY --from=build_livebook /build/popcorn/examples/livebook/public /usr/share/nginx/html
 EXPOSE 8080

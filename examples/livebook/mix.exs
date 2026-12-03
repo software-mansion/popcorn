@@ -89,7 +89,7 @@ defmodule LivebookWasm.MixProject do
 
     # Livebook has many of its files only gzipped, for Plug.Static's `gzip`.
     # Static hosts serve files that are there as they are, see
-    # docker/livebook.nginx.conf.
+    # docker/popbook.nginx.conf.
     for dir <- ~w(assets images favicons iframe),
         gzipped <- Path.wildcard(Path.join([static, dir, "**/*.gz"])),
         file = Path.rootname(gzipped),
