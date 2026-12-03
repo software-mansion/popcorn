@@ -122,6 +122,12 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
   /** Receives BEAM message payloads, including messages sent during startup. */
   onEvent?: (event: PopcornEvent) => void;
   /**
+   * The configuration of the extensions that the VM registers, by name: each
+   * {@link Extension} gets its own as {@link ExtensionContext.config}. It can
+   * be any value, functions included, as it doesn't go to the VM.
+   */
+  extensions?: Readonly<Record<string, unknown>>;
+  /**
    * Transport for connecting VM's Erlang distribution to other nodes.
    * See {@link DistTransport}.
    *
@@ -998,7 +1004,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       tryCast: (target, payload, opts) =>
         this.castBridge(target, payload, opts),
       registerExtension: (name, extension) =>
-        this.extensions.register(name, extension),
+        this.extensions.register(name, extension, this.opts.extensions),
     };
     try {
       return await fn(run.args, actions);

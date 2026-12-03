@@ -17,7 +17,11 @@ export class Extensions {
     return this.registeredAny;
   }
 
-  public register(name: unknown, extension: unknown): ExtensionContext {
+  public register(
+    name: unknown,
+    extension: unknown,
+    configs: Readonly<Record<string, unknown>> = {},
+  ): ExtensionContext {
     check(
       typeof name === "string" && name.length > 0,
       "An extension's name must be a non-empty string",
@@ -39,6 +43,7 @@ export class Extensions {
           this.send(target, message);
         }
       },
+      config: Object.hasOwn(configs, name) ? configs[name] : undefined,
     });
   }
 

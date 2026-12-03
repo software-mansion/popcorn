@@ -69,6 +69,19 @@ defmodule Popcorn.JS do
   that. Messages to a name that nothing registered are dropped. A Popcorn instance whose VM
   registered an extension can't restart with `boot()`: the next VM needs a new instance.
 
+  The page can configure an extension with the `extensions` option of `Popcorn.init`, by
+  name, and the extension gets its configuration from `registerExtension`, as `config`:
+
+  ```js
+  Popcorn.init({extensions: {my_lib: {endpoint: "/api"}}})
+  ```
+
+  ```js
+  const {send, config} = registerExtension("my_lib", {onMessage: ...});
+  ```
+
+  The configuration stays in the page, so it can hold any value, like functions.
+
   The library can ship the function in its `priv` directory, which the package includes,
   and read it with `Application.app_dir/2`. `run/3` evaluates it as an expression, so it
   can't have `import` or `export` statements, and it's evaluated for each VM: state that

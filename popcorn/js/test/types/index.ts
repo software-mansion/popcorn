@@ -20,6 +20,10 @@ export const echoExtension = (context: ExtensionContext): Extension => ({
   onStop: () => {},
 });
 export const idleExtension: Extension = {};
+export const configuredExtension = (context: ExtensionContext): Extension => ({
+  onMessage: () => context.send("config", context.config),
+});
+Popcorn.init({ extensions: { config: { greeting: "hi" } } });
 
 // @ts-expect-error PopcornError is a constructor.
 export const invalidError: symbol = PopcornError;

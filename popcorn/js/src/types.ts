@@ -117,6 +117,11 @@ export type ExtensionContext = {
    * Throws `bridge:unserializable` if the message can't be converted.
    */
   readonly send: (name: string, message: AnyValue) => void;
+  /**
+   * The page's configuration for the extension: what the `extensions` option
+   * of `Popcorn.init` has under its name, or `undefined`.
+   */
+  readonly config: unknown;
 };
 
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */

@@ -139,6 +139,38 @@ test.describe("extensions", () => {
     expect([...otp.events]).toEqual([{ after_drop: true }]);
   });
 
+  test("an extension gets the page's configuration for it", async ({ otp }) => {
+    const boot = await otp.tryBoot({
+      ...evalOpts(`
+        true = register(extension_test, self()),
+        {ok, _} = 'Elixir.Popcorn.JS':run(<<"(_args, {registerExtension}) => {
+          for (const name of ['configured', 'unconfigured', 'toString']) {
+            const {send, config} = registerExtension(name, {
+              onMessage: ({reply_to}) => send(reply_to, {[name]: config ?? null}),
+            });
+          }
+        }">>, #{}),
+        Configs = [begin
+                     ok = 'Elixir.Popcorn.JS':send_extension(Name, #{reply_to => extension_test}),
+                     receive {wasm, Config} -> Config after 10000 -> timeout end
+                   end || Name <- [configured, unconfigured, <<"toString">>]],
+        ok = wasm:send(#{configs => Configs}),
+        receive stop -> ok end.
+      `),
+      extensions: { configured: { greeting: "hi" } },
+    });
+    assert(boot.ok);
+
+    // Rather than what the configuration's prototype has
+    expect(await otp.waitForEvent("configs")).toEqual({
+      configs: [
+        { configured: { greeting: "hi" } },
+        { unconfigured: null },
+        { toString: null },
+      ],
+    });
+  });
+
   test("an instance whose VM registered an extension can't restart", async ({
     page,
   }) => {
