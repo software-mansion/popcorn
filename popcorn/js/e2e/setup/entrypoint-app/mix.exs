@@ -19,7 +19,11 @@ defmodule TestEntrypoint.MixProject do
   end
 
   defp deps do
-    deps = [{:popcorn, path: "../../../../elixir"}]
+    deps = [
+      {:popcorn, path: "../../../../elixir"},
+      # Distribution, for the distribution tests
+      {:popcorn_dist, path: "../../../../../extensions/dist"}
+    ]
 
     if System.get_env("POPCORN_E2E_REQ") == "1" do
       [{:req, "~> 0.5.0 or ~> 0.6.0 or ~> 0.7.0 or == 0.8.0-rc.0"} | deps]

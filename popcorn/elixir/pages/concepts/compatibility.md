@@ -38,7 +38,7 @@ Popcorn doesn't support spawning OS processes. The VM machinery for starting tho
 
 ### Distribution
 
-Popcorn provides a JS API for connecting different instances via Erlang distribution. It must be enabled with the distribution config option. Browsers can’t open TCP connections, so connecting to nodes outside the browser would require a relay server, which Popcorn doesn’t provide. All nodes connected via distribution must be trusted: neither Erlang nor Popcorn guards against malicious nodes.
+Popcorn instances can connect via Erlang distribution with the `popcorn_dist` package, which carries the connections over the page. Instances in one page connect without more code, and a page can pass a transport to connect them in other ways. Browsers can’t open TCP connections, so connecting to nodes outside the browser would require a relay server, which Popcorn doesn’t provide. All nodes connected via distribution must be trusted: neither Erlang nor Popcorn guards against malicious nodes.
 
 ## Memory
 

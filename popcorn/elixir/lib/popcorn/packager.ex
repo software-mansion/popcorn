@@ -43,7 +43,6 @@ defmodule Popcorn.Packager do
           | {:exclude_priv, [String.t() | {atom(), String.t()}]}
           | {:config, keyword()}
           | {:treeshake, treeshake_options()}
-          | {:distribution, boolean()}
           | {:static_dir, Path.t()}
           | {:otp_apps_dir, Path.t()}
           | {:otp_apps_cache, Path.t()}
@@ -61,8 +60,7 @@ defmodule Popcorn.Packager do
           strip: boolean(),
           exclude_priv: [String.t() | {atom(), String.t()}],
           config: keyword(),
-          treeshake: treeshake_options(),
-          distribution: boolean()
+          treeshake: treeshake_options()
         }
 
   # True or the options turn tree-shaking on, false off
@@ -187,20 +185,12 @@ defmodule Popcorn.Packager do
         exclude_priv: [],
         config: [],
         treeshake: false,
-        distribution: false,
         static_dir: Application.app_dir(:popcorn, "priv/static"),
         otp_apps_dir: Application.app_dir(:popcorn, "priv/otp-apps"),
         otp_apps_cache: Application.app_dir(:popcorn, "otp-apps")
       )
 
     treeshake = validate_treeshake!(options[:treeshake])
-
-    if not is_boolean(options[:distribution]) do
-      raise ArgumentError, """
-      expected the distribution option to be a boolean, \
-      got: #{inspect(options[:distribution])}\
-      """
-    end
 
     root_dir = Path.expand(options[:root_dir])
 
@@ -233,8 +223,7 @@ defmodule Popcorn.Packager do
                  strip: options[:strip],
                  exclude_priv: options[:exclude_priv],
                  config: options[:config],
-                 treeshake: treeshake,
-                 distribution: options[:distribution]
+                 treeshake: treeshake
                }),
              {:ok, installed} <-
                install_output(report, static_dir, out_dir, options[:brotli_effort]) do
@@ -268,8 +257,7 @@ defmodule Popcorn.Packager do
       strip: strip,
       exclude_priv: exclude_priv,
       config: config,
-      treeshake: treeshake,
-      distribution: distribution
+      treeshake: treeshake
     } = args
 
     toolchain = fetch_toolchain_info()
@@ -286,6 +274,8 @@ defmodule Popcorn.Packager do
          :ok <- check_otp_apps_crypto(otp_apps.apps, manifest.capabilities),
          :ok <- check_capabilities(apps_info, manifest.capabilities),
          staged_apps = stage_apps(staging_dir, apps_info),
+         # Distribution's carrier, the package popcorn_dist, turns it on
+         distribution = Map.has_key?(staged_apps, :popcorn_dist),
          remove_priv_files(staged_apps, @excluded_priv ++ exclude_priv),
          :ok <- patch_apps(staged_apps),
          staged_apps =

@@ -43,6 +43,50 @@ defmodule Popcorn.JS do
   Use a `t:tracked_value/0` to keep a JavaScript value's identity, and `bytes/1` to send a
   binary as bytes.
 
+  ## Extensions
+
+  A library that needs the page, like one that opens connections only the page can, can
+  ship its JavaScript side as an extension. A `run/3` function registers it with
+  `registerExtension(name, extension)`, often as the library starts, and the library
+  sends to it with `send_extension/2`, without waiting for a reply:
+
+  ```elixir
+  Popcorn.JS.run!(\"""
+  (_args, {registerExtension}) => {
+    const {send} = registerExtension("my_lib", {
+      onMessage: (message) => send("my_lib_server", {echo: message}),
+      onStop: () => {},
+    });
+  }
+  \""")
+
+  Popcorn.JS.send_extension(:my_lib, "hello")
+  ```
+
+  `onMessage` receives the messages in order, and `send` delivers `{:wasm, message}` to a
+  registered process. Both work while the VM boots. `onStop` is called when the VM stops,
+  or when another extension registers with the same name, and `send` does nothing after
+  that. Messages to a name that nothing registered are dropped. A Popcorn instance whose VM
+  registered an extension can't restart with `boot()`: the next VM needs a new instance.
+
+  The page can configure an extension with the `extensions` option of `Popcorn.init`, by
+  name, and the extension gets its configuration from `registerExtension`, as `config`:
+
+  ```js
+  Popcorn.init({extensions: {my_lib: {endpoint: "/api"}}})
+  ```
+
+  ```js
+  const {send, config} = registerExtension("my_lib", {onMessage: ...});
+  ```
+
+  The configuration stays in the page, so it can hold any value, like functions.
+
+  The library can ship the function in its `priv` directory, which the package includes,
+  and read it with `Application.app_dir/2`. `run/3` evaluates it as an expression, so it
+  can't have `import` or `export` statements, and it's evaluated for each VM: state that
+  the page's VMs share belongs on `globalThis`.
+
   ## Outside the browser
 
   Use `available?/0` to check if your code is running natively or in the browser.
@@ -144,6 +188,7 @@ defmodule Popcorn.JS do
   The `call` and `cast` helpers use `Popcorn.Proxy` to contact GenServers.
   These helpers return values or reject on failure, like their [JavaScript API](JSLib.Popcorn.html) counterparts.
   Use `trySend`, `tryCall`, or `tryCast` to receive result objects for expected failures.
+  The `registerExtension` helper registers an extension, see [Extensions](#module-extensions).
 
   Notes:
   - Calls during application startup run before `popcorn.boot()` resolves.
@@ -205,6 +250,17 @@ defmodule Popcorn.JS do
   @spec send(term()) :: :ok
   def send(message) do
     bridge().send(message)
+  end
+
+  @doc """
+  Sends a message to the JavaScript extension registered as `name`.
+
+  Doesn't wait for delivery. See [Extensions](#module-extensions).
+  """
+  @spec send_extension(atom() | String.t(), term()) :: :ok
+  def send_extension(name, message)
+      when (is_atom(name) and name not in [nil, true, false]) or is_binary(name) do
+    bridge().send(%{"_popcorn" => %{"t" => "extension", "name" => name, "payload" => message}})
   end
 
   defp request(name, args, opts) do

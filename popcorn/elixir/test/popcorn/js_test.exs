@@ -129,12 +129,33 @@ defmodule Popcorn.JSTest do
     end
   end
 
+  describe "send_extension/2" do
+    setup :use_fake_bridge
+
+    test "sends the message to the extension of the name" do
+      for name <- [:my_lib, "my_lib"] do
+        assert JS.send_extension(name, %{n: 1}) == :ok
+
+        assert Process.get(:sent) == %{
+                 "_popcorn" => %{"t" => "extension", "name" => name, "payload" => %{n: 1}}
+               }
+      end
+    end
+
+    test "takes an atom or a string name" do
+      for name <- [nil, true, 1] do
+        assert_raise FunctionClauseError, fn -> JS.send_extension(name, :message) end
+      end
+    end
+  end
+
   describe "host fallback" do
     test "uses a no-op mock" do
       assert :ok = JS.await_ready(timeout: 10)
       assert {:ok, nil} = JS.run("f", %{n: 1})
       assert is_nil(JS.run!("f", %{n: 1}))
       assert :ok = JS.send(%{hello: "js"})
+      assert :ok = JS.send_extension(:my_lib, %{n: 1})
     end
   end
 
