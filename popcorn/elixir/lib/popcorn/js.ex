@@ -70,10 +70,40 @@ defmodule Popcorn.JS do
   Messages to a name that nothing registered are dropped. A Popcorn instance whose VM
   registered an extension can't restart with `boot()`: the next VM needs a new instance.
 
+  The page can configure an extension with the `extensions` option of `Popcorn.init`, by
+  name, and the extension's function gets its configuration as `config`, next to the
+  helpers:
+
+  ```js
+  Popcorn.init({extensions: {my_lib: {endpoint: "/api"}}})
+  ```
+
+  ```js
+  (_args, {config}) => ({onMessage: ...})
+  ```
+
+  The configuration stays in the page, so it can hold any value, like functions. For the
+  extensions of several instances to share values, the page passes them the same
+  `ExtensionSharedState`, from `extensionSharedState()`, which keeps values by
+  key:
+
+  ```js
+  const cluster = extensionSharedState();
+  Popcorn.init({extensions: {my_lib: {cluster}}})
+  ```
+
+  ```js
+  const relay = config.cluster.get("relay", () => createRelay());
+  ```
+
+  Settings that must be the same for all the instances, unlike their configurations, go
+  to the state, as `extensionSharedState(options)`, and the extension reads them
+  as `config.cluster.options`.
+
   The library can ship the function in its `priv` directory, which the package includes,
   and read it with `Application.app_dir/2`. The page evaluates it as an expression, so it
   can't have `import` or `export` statements, and it's evaluated for each VM: state that
-  the page's VMs share belongs on `globalThis`.
+  the page's VMs share belongs in an `ExtensionSharedState`.
 
   ## Outside the browser
 
@@ -225,9 +255,9 @@ defmodule Popcorn.JS do
   `code` defines a function with the signature `(args, context) => extension`, which the
   page evaluates and calls like `run/3`'s, with the `args` map converted to JavaScript
   values. `context` has `run/3`'s helpers, like `send`, which keep working after the
-  function returns. The function returns the extension, an object with the optional
-  `onMessage` and `onStop`, rather than a promise. An extension registered with the same
-  name before stops.
+  function returns, and `config`, the page's configuration for the extension. The
+  function returns the extension, an object with the optional `onMessage` and `onStop`,
+  rather than a promise. An extension registered with the same name before stops.
 
   Returns `:ok` once the extension is registered, so it gets the messages that
   `send_extension/2` sends after that. Returns `{:error, {:js, reason}}` if the function

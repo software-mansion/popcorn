@@ -105,6 +105,27 @@ export type Extension = {
   readonly onStop?: () => void;
 };
 
+/**
+ * Values that the extensions of several Popcorn instances share, as the page
+ * passes the state to each of them in their configuration. Each VM runs its
+ * extension's code anew, so the state is where the runs find the same values.
+ *
+ * A state is meant for one extension: extensions that share one could use the
+ * same keys. Create it with `extensionSharedState()`.
+ */
+export type ExtensionSharedState = {
+  /**
+   * The settings that the page created the state with, or `undefined`. They
+   * are the same for all the instances, unlike the extension's configuration,
+   * and only the extension interprets them.
+   */
+  readonly options: unknown;
+  /**
+   * Returns the value under `key`, which `create` makes the first time.
+   */
+  readonly get: <T>(key: string, create: () => T) => T;
+};
+
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */
 export type BeamTarget = { name: string } | { pid: Uint8Array };
 

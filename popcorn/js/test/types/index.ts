@@ -1,8 +1,10 @@
 import {
   Popcorn,
   PopcornError,
+  extensionSharedState,
   type Extension,
   type ExtensionContext,
+  type ExtensionSharedState,
 } from "@swmansion/popcorn";
 import { popcorn as vite } from "@swmansion/popcorn/vite";
 import { popcorn as rollup } from "@swmansion/popcorn/rollup";
@@ -22,10 +24,17 @@ export const logExtension: Extension = {
 export const idleExtension: Extension = {};
 export const echoExtension = (
   _args: unknown,
-  { send }: ExtensionContext,
+  { send, config }: ExtensionContext,
 ): Extension => ({
-  onMessage: (message) => void send("echo", message),
+  onMessage: (message) => void send("echo", { message, config }),
 });
+Popcorn.init({ extensions: { config: { greeting: "hi" } } });
+export const cluster: ExtensionSharedState = extensionSharedState();
+export const relay: number = cluster.get("relay", () => 1);
+export const clusterOptions: unknown = extensionSharedState({
+  size: 2,
+}).options;
+Popcorn.init({ extensions: { popcorn_dist: { cluster } } });
 
 // @ts-expect-error PopcornError is a constructor.
 export const invalidError: symbol = PopcornError;
@@ -37,3 +46,5 @@ vite({});
 rollup({});
 // @ts-expect-error esbuild requires a project directory.
 esbuild({});
+// @ts-expect-error A shared state's value comes from a function.
+cluster.get("relay", 1);
