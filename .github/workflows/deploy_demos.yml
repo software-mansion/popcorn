@@ -8,6 +8,7 @@ on:
       - "landing-page/**"
       - "language-tour/**"
       - "examples/local-lv-burrito/**"
+      - "examples/livebook/**"
       - "local-live-view/**"
       - "popcorn/elixir/**"
       - "popcorn/js/**"
@@ -51,6 +52,10 @@ on:
         description: Deploy burrito demo
         type: boolean
         default: true
+      popbook:
+        description: Deploy popbook (Livebook) demo
+        type: boolean
+        default: true
 
 concurrency:
   group: demo-deploy-${{ inputs.environment || 'staging' }}
@@ -68,15 +73,15 @@ env:
 jobs:
   wasm:
     name: Build OTP
-    if: github.event_name == 'push' || inputs.landing || inputs.langtour || inputs.burrito
+    if: github.event_name == 'push' || inputs.landing || inputs.langtour || inputs.burrito || inputs.popbook
     uses: ./.github/workflows/_build_otp.yml
     with:
       core: ${{ github.event_name == 'push' || inputs.landing || inputs.langtour }}
-      crypto: ${{ github.event_name == 'push' || inputs.landing || inputs.burrito }}
+      crypto: ${{ github.event_name == 'push' || inputs.landing || inputs.burrito || inputs.popbook }}
 
   build-base:
     name: Base image
-    if: github.event_name == 'push' || inputs.landing || inputs.langtour || inputs.burrito
+    if: github.event_name == 'push' || inputs.landing || inputs.langtour || inputs.burrito || inputs.popbook
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -92,6 +97,7 @@ jobs:
           DEPLOY_LANDING: ${{ inputs.landing }}
           DEPLOY_LANGTOUR: ${{ inputs.langtour }}
           DEPLOY_BURRITO: ${{ inputs.burrito }}
+          DEPLOY_POPBOOK: ${{ inputs.popbook }}
         run: |
           apps='[]'
           if [[ "$IS_PUSH" == "true" || "$DEPLOY_LANDING" == "true" ]]; then
@@ -102,6 +108,9 @@ jobs:
           fi
           if [[ "$IS_PUSH" == "true" || "$DEPLOY_BURRITO" == "true" ]]; then
             apps=$(jq -c '. + [{"name":"burrito","file":"./docker/burrito/Dockerfile","image":"popcorn-burrito","wasm":"crypto"}]' <<< "$apps")
+          fi
+          if [[ "$IS_PUSH" == "true" || "$DEPLOY_POPBOOK" == "true" ]]; then
+            apps=$(jq -c '. + [{"name":"popbook","file":"./docker/popbook.Dockerfile","image":"popbook","wasm":"crypto"}]' <<< "$apps")
           fi
           echo "apps=$apps" >> "$GITHUB_OUTPUT"
 
@@ -202,12 +211,13 @@ jobs:
           DEPLOY_LANDING: ${{ github.event_name == 'push' || inputs.landing }}
           DEPLOY_LANGTOUR: ${{ github.event_name == 'push' || inputs.langtour }}
           DEPLOY_BURRITO: ${{ github.event_name == 'push' || inputs.burrito }}
+          DEPLOY_POPBOOK: ${{ github.event_name == 'push' || inputs.popbook }}
         with:
           host: ${{ env.TARGET_ENV == 'production' && secrets.POPCORN_HOSTS || secrets.STAG_POPCORN_HOST }}
           username: ${{ secrets.POPCORN_USER }}
           key: ${{ secrets.POPCORN_SSH_PRIV }}
           port: ${{ env.TARGET_ENV == 'production' && secrets.POPCORN_PORT || secrets.STAG_POPCORN_PORT }}
-          envs: BURRITO_SECRET_KEY_BASE,DEPLOY_LANDING,DEPLOY_LANGTOUR,DEPLOY_BURRITO
+          envs: BURRITO_SECRET_KEY_BASE,DEPLOY_LANDING,DEPLOY_LANGTOUR,DEPLOY_BURRITO,DEPLOY_POPBOOK
           script: |
             set -euo pipefail
             if [[ "$DEPLOY_LANDING" == "true" ]]; then
@@ -221,4 +231,8 @@ jobs:
             if [[ "$DEPLOY_BURRITO" == "true" ]]; then
               docker compose -f popcorn-burrito.yml -p burrito pull
               docker compose -f popcorn-burrito.yml -p burrito up -d
+            fi
+            if [[ "$DEPLOY_POPBOOK" == "true" ]]; then
+              docker compose -f popbook.yml -p popbook pull
+              docker compose -f popbook.yml -p popbook up -d
             fi
