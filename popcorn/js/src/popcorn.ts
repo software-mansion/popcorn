@@ -14,10 +14,6 @@ import type {
   BeamBootOptions,
   BeamSendPayload,
   BeamTarget,
-  DistConnectionEvent,
-  DistEndpoint,
-  DistNodeEvent,
-  DistTransport,
   Extension,
   ExtensionContext,
   OtpErrorPayload,
@@ -128,14 +124,6 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
    */
   extensions?: Readonly<Record<string, unknown>>;
   /**
-   * Transport for connecting VM's Erlang distribution to other nodes.
-   * See {@link DistTransport}.
-   *
-   * To connect nodes within one page, you can use `createDistributionRelay`
-   * instead of implementing a transport manually.
-   */
-  distribution?: DistTransport;
-  /**
    * Module worker URL.
    *
    * Defaults to the worker included with the package.
@@ -160,9 +148,6 @@ const DEFAULT_PROXY_NAME = "popcorn_proxy";
 const DEFAULT_CALL_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 0x7fffffff;
 const INVALID_TIMEOUT_MSG = `timeoutMs must be an integer between 0 and ${MAX_TIMEOUT_MS}`;
-
-/** The process of the VM's distribution carrier, popcorn_dist. */
-const DIST_ROUTER = "popcorn_dist";
 
 type VmExitReason =
   | { reason: "deinit" }
@@ -238,10 +223,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
   private requestSeq = 0;
   private settleBoot: ((result: Result<Popcorn<Output>>) => void) | null = null;
   private readonly eventHandlers = new Set<(event: PopcornEvent) => void>();
-  private distNode: string | null = null;
-  private distHandler:
-    | ((event: DistNodeEvent | DistConnectionEvent) => void)
-    | null = null;
   private readonly extensions = new Extensions((name, message) =>
     this.sendFromExtension(name, message),
   );
@@ -499,12 +480,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         },
         this.assetsRelay ? [this.assetsRelay.port] : [],
       );
-      try {
-        this.setupDist();
-      } catch (error) {
-        // A transport that fails to set up fails the boot
-        this.deinit({ reason: "error", data: String(error) });
-      }
     });
   }
 
@@ -661,21 +636,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     };
   }
 
-  private setupDist(): void {
-    const transport = this.opts.distribution;
-    if (transport === undefined) return;
-
-    const worker = this.vmWorker;
-    const endpoint: DistEndpoint = Object.freeze({
-      deliver: (event: DistConnectionEvent) => {
-        const message = serializeSendPayload({ name: DIST_ROUTER }, event);
-        // Send directly to worker, so that stale endpoint doesn't send to new worker
-        if (message.ok) sendBridgeReply(worker, message.data);
-      },
-    });
-    this.distHandler = transport(endpoint);
-  }
-
   private sendFromExtension(name: string, message: AnyValue): void {
     const command = unwrap(this.serializeMessage({ name }, message));
     sendBridgeReply(this.vmWorker, command);
@@ -717,11 +677,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     this.assetsRelay?.close();
     this.assetsRelay = undefined;
     this.extensions.stop();
-    try {
-      this.handleNodeChange(null);
-    } finally {
-      this.distHandler = null;
-    }
     // we keep onEvent() callbacks across reboots
   }
 
@@ -746,12 +701,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
           this.completeCall(call.id as string, envelope.payload);
           return;
         }
-        case "dist":
-          this.emitDistEvent(envelope.payload as DistConnectionEvent);
-          return;
-        case "dist_node":
-          this.handleNodeChange(envelope.payload as string | null);
-          return;
         case "extension":
           this.emitExtensionMessage(envelope);
           return;
@@ -769,22 +718,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     for (const handler of this.eventHandlers) {
       handler(event);
     }
-  }
-
-  private handleNodeChange(node: string | null): void {
-    const previous = this.distNode;
-    if (node === previous) return;
-    this.distNode = node;
-    if (previous !== null) {
-      this.emitDistEvent({ type: "node_stopped", name: previous });
-    }
-    if (node !== null) {
-      this.emitDistEvent({ type: "node_started", name: node });
-    }
-  }
-
-  private emitDistEvent(event: DistNodeEvent | DistConnectionEvent): void {
-    this.distHandler?.(event);
   }
 
   private emitExtensionMessage(envelope: Record<"payload", unknown>): void {

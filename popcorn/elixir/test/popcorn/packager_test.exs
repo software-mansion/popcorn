@@ -336,15 +336,12 @@ defmodule Popcorn.PackagerTest do
                Packager.build(Keyword.put(options, :treeshake, true))
     end
 
-    # Kernel starts distribution's processes, and tree-shaking keeps its
+    # A package with popcorn_dist, the package of distribution's carrier, has
+    # distribution: kernel starts its processes, and tree-shaking keeps their
     # modules, with the carrier
-    test "distribution", %{options: options, out_dir: out_dir} do
-      assert_raise ArgumentError, ~r/distribution option to be a boolean/, fn ->
-        Packager.build(Keyword.put(options, :distribution, :yes))
-      end
-
+    test "distribution", %{options: options, build_path: build_path, out_dir: out_dir} do
       distribution_beams = [
-        "lib/popcorn/ebin/popcorn_dist.beam",
+        "lib/popcorn_dist/ebin/popcorn_dist.beam",
         "lib/kernel/ebin/erl_distribution.beam",
         "lib/kernel/ebin/dist_util.beam",
         "lib/kernel/ebin/global.beam",
@@ -352,15 +349,16 @@ defmodule Popcorn.PackagerTest do
       ]
 
       for distribution <- [false, true] do
-        options = Keyword.merge(options, treeshake: true, distribution: distribution)
+        if distribution, do: write_carrier_app(build_path)
+        extra_apps = if distribution, do: [:popcorn_dist], else: []
+        options = Keyword.merge(options, treeshake: true, extra_apps: extra_apps)
         assert {:ok, _report} = Packager.build(options)
         assert kernel_spec(out_dir)[:env][:start_distribution] == distribution
 
         archives =
-          Map.merge(
-            read_archive(bundle_path(out_dir, "stdlib")),
-            read_archive(bundle_path(out_dir, "deps"))
-          )
+          for {group, _bundle} <- read_manifest(out_dir)["bundles"], reduce: %{} do
+            archives -> Map.merge(archives, read_archive(bundle_path(out_dir, group)))
+          end
 
         packaged = Enum.filter(distribution_beams, &Map.has_key?(archives, &1))
         assert packaged == if(distribution, do: distribution_beams, else: [])
@@ -682,6 +680,32 @@ defmodule Popcorn.PackagerTest do
     File.write!(
       path,
       IO.chardata_to_string(:io_lib.format(~c"~tp.~n", [{:application, app, props}]))
+    )
+  end
+
+  # The package of distribution's carrier, whose module only has listen/2,
+  # which kernel calls by name
+  defp write_carrier_app(build_path) do
+    ebin = Path.join(build_path, "popcorn_dist/ebin")
+    File.mkdir_p!(ebin)
+
+    forms = [
+      {:attribute, 1, :module, :popcorn_dist},
+      {:attribute, 1, :export, [listen: 2]},
+      {:function, 1, :listen, 2,
+       [{:clause, 1, [{:var, 1, :_}, {:var, 1, :_}], [], [{:atom, 1, :ok}]}]}
+    ]
+
+    {:ok, :popcorn_dist, beam} = :compile.forms(forms, [:debug_info])
+
+    File.write!(Path.join(ebin, "popcorn_dist.beam"), beam)
+
+    write_app(Path.join(ebin, "popcorn_dist.app"), :popcorn_dist,
+      description: ~c"popcorn_dist",
+      vsn: ~c"0.1.0",
+      modules: [:popcorn_dist],
+      registered: [],
+      applications: [:kernel, :stdlib]
     )
   end
 

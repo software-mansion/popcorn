@@ -1,10 +1,14 @@
 %% Erlang distribution over Popcorn's JavaScript bridge. Vibecoded.
-%% Sends distribution events using `wasm:send/1` and expects to receive
-%% `{wasm, Event}`. The events are:
+%% Its Popcorn extension, priv/popcorn_dist.js, carries the distribution in the
+%% page. The router sends it events with Popcorn.JS.send_extension/2, and
+%% expects to receive `{wasm, Event}`. The events are:
 %%
 %%   #{type => connect, connection, from, to}    node From opens a connection to To
 %%   #{type => message, connection, data}        data on the connection
 %%   #{type => disconnect, connection}           the connection is closed
+%%
+%% The router also tells the extension the node's name, as
+%% #{type => node, name => Node}, with null once distribution stops.
 %%
 
 -module(popcorn_dist).
@@ -22,6 +26,7 @@
 -include_lib("kernel/include/dist_util.hrl").
 
 -define(ROUTER, popcorn_dist).
+-define(EXTENSION, popcorn_dist).
 -define(FAMILY, popcorn).
 -define(PROTOCOL, popcorn).
 
@@ -147,15 +152,29 @@ start_router() ->
     case whereis(?ROUTER) of
         undefined ->
             Self = self(),
-            Pid = spawn(fun() ->
-                            true = register(?ROUTER, self()),
-                            Self ! {?ROUTER, started},
-                            router_init()
-                        end),
-            receive {?ROUTER, started} -> Pid end;
+            {Pid, Ref} = spawn_monitor(fun() ->
+                                           true = register(?ROUTER, self()),
+                                           install_extension(),
+                                           Self ! {?ROUTER, started},
+                                           router_init()
+                                       end),
+            receive
+                {?ROUTER, started} ->
+                    demonitor(Ref, [flush]),
+                    Pid;
+                {'DOWN', Ref, process, Pid, Reason} ->
+                    exit({?MODULE, Reason})
+            end;
         Pid ->
             Pid
     end.
+
+%% Before the router starts, so that the extension gets all of its events,
+%% also when kernel starts distribution as the VM boots
+install_extension() ->
+    Path = filename:join(code:priv_dir(?MODULE), "popcorn_dist.js"),
+    {ok, Code} = file:read_file(Path),
+    {ok, _} = 'Elixir.Popcorn.JS':run(Code, #{}).
 
 router_init() ->
     process_flag(trap_exit, true),
@@ -488,11 +507,11 @@ packet(Data) ->
     [<<(iolist_size(Data)):32>>, Data].
 
 to_js(Event) ->
-    wasm:send(#{'_popcorn' => #{t => dist, payload => Event}}).
+    'Elixir.Popcorn.JS':send_extension(?EXTENSION, Event).
 
 %% This instance's node name, or null when distribution stops
 announce(Node) ->
-    wasm:send(#{'_popcorn' => #{t => dist_node, payload => Node}}).
+    to_js(#{type => node, name => Node}).
 
 %% Random rather than sequential, so that a rebooted node doesn't reuse the
 %% connections its peers still have

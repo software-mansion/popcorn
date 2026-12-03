@@ -1,4 +1,4 @@
-import type { DistEndpoint, Popcorn } from "@swmansion/popcorn";
+import type { Popcorn } from "@swmansion/popcorn";
 import {
   assert,
   expect,
@@ -7,18 +7,18 @@ import {
   type OtpFactory,
 } from "./helpers";
 
-// Popcorn's VM uses its popcorn_dist carrier. The nodes share a cookie.
+// Popcorn's VM uses the popcorn_dist carrier, from the package that the
+// fixture depends on, so kernel starts distribution's processes, like rex,
+// which serves rpc calls. The nodes share a cookie.
 const distOpts = (code: string, transport: DistTransportName = "relay") => ({
   beam: { extraArgs: ["-setcookie", "popcorn", "-eval", code.trim()] },
   transport,
 });
 
 // Becomes the node and runs the rest of the code, which receives the test's
-// messages. rex serves rpc calls, which kernel starts only with the
-// distribution cooking option, which this package doesn't have.
+// messages
 const node = (name: string, code: string) => `
   true = register(dist_test, self()),
-  {ok, _} = rpc:start_link(),
   {ok, _} = net_kernel:start('${name}', #{name_domain => longnames}),
   ${code}
 `;
@@ -253,97 +253,60 @@ test.describe("distribution", () => {
     expect(await b.waitForEvent("down")).toEqual({ down: "a@popcorn" });
   });
 
-  // Each boot gets a new endpoint, and the relay connects the rebooted node
-  // like a new one
-  test("the relay connects a node again after its instance reboots", async ({
-    page,
-  }) => {
-    const result = await page.evaluate(
-      async ({ aCode, bCode }) => {
-        const relay = window.popcorn.createDistributionRelay();
-        const bEndpoints: DistEndpoint[] = [];
-        const opts = (code: string) => ({
-          beam: { extraArgs: ["-setcookie", "popcorn", "-eval", code] },
-        });
+  // The relay forgets a node whose instance stopped, and connects a new
+  // instance with its name like a new node
+  test("the relay connects a node's new instance", async ({ createOtp }) => {
+    const [a, b, newB] = await Promise.all([
+      createOtp(),
+      createOtp(),
+      createOtp(),
+    ]);
+    const bCode = node(
+      "b@popcorn",
+      `
+      Echo = spawn(fun Loop() ->
+                       receive {From, Msg} -> From ! {echo, node(), Msg}, Loop() end
+                   end),
+      true = register(echo, Echo),
+      ok = wasm:send(#{node_started => node()}),
+      receive stop -> ok end.
+      `,
+    );
+    // a replies with the event named as the ping's key
+    const ping = async (key: string) => {
+      assert((await a.trySend("dist_test", key)).ok);
+      return await a.waitForEvent(key);
+    };
 
-        const waitFor = (popcorn: Popcorn, key: string) =>
-          new Promise<unknown>((resolve) => {
-            const unsubscribe = popcorn.onEvent((event) => {
-              if (typeof event === "object" && event !== null && key in event) {
-                unsubscribe();
-                resolve((event as Record<string, unknown>)[key]);
-              }
-            });
-          });
-        const boot = async (popcorn: Popcorn) => {
-          const ready = waitFor(popcorn, "ready");
-          await popcorn.boot();
-          await ready;
-        };
-        const ping = async () => {
-          const pong = waitFor(a, "pong");
-          await a.send("dist_test", "ping");
-          return await pong;
-        };
-
-        const b = new window.Popcorn({
-          ...opts(bCode),
-          distribution: (endpoint) => {
-            bEndpoints.push(endpoint);
-            return relay(endpoint);
-          },
-        });
-        const a = new window.Popcorn({ ...opts(aCode), distribution: relay });
-        await boot(b);
-        await boot(a);
-        const before = await ping();
-
-        b.deinit();
-        await boot(b);
-        const after = await ping();
-        a.deinit();
-        b.deinit();
-
-        return {
-          before,
-          after,
-          endpoints: bEndpoints.length,
-          distinct: bEndpoints[0] !== bEndpoints[1],
-        };
-      },
-      {
-        aCode: `
-          true = register(dist_test, self()),
-          {ok, _} = net_kernel:start('a@popcorn', #{name_domain => longnames}),
-          ok = wasm:send(#{ready => node()}),
+    assert((await b.tryBoot(distOpts(bCode))).ok);
+    await b.waitForEvent("node_started");
+    const bootA = await a.tryBoot(
+      distOpts(
+        node(
+          "a@popcorn",
+          `
+          ok = wasm:send(#{node_started => node()}),
           Loop = fun Loop() ->
-                     receive {wasm, <<"ping">>} -> ok end,
+                     receive {wasm, Key} -> ok end,
                      true = net_kernel:connect_node('b@popcorn'),
                      {echo, 'b@popcorn'} ! {self(), hello},
                      Echo = receive {echo, From, Msg} -> [From, Msg] after 10000 -> timeout end,
-                     ok = wasm:send(#{pong => Echo}),
+                     ok = wasm:send(#{Key => Echo}),
                      Loop()
                  end,
           Loop().
-        `,
-        bCode: `
-          {ok, _} = net_kernel:start('b@popcorn', #{name_domain => longnames}),
-          Echo = spawn(fun Loop() ->
-                           receive {From, Msg} -> From ! {echo, node(), Msg}, Loop() end
-                       end),
-          true = register(echo, Echo),
-          ok = wasm:send(#{ready => node()}),
-          receive stop -> ok end.
-        `,
-      },
+          `,
+        ),
+      ),
     );
+    assert(bootA.ok);
+    await a.waitForEvent("node_started");
+    expect(await ping("before")).toEqual({ before: ["b@popcorn", "hello"] });
 
-    expect(result).toEqual({
-      before: ["b@popcorn", "hello"],
-      after: ["b@popcorn", "hello"],
-      endpoints: 2,
-      distinct: true,
-    });
+    await b.deinit();
+    assert((await newB.tryBoot(distOpts(bCode))).ok);
+    await newB.waitForEvent("node_started");
+    expect(await ping("after")).toEqual({ after: ["b@popcorn", "hello"] });
   });
 
   // net_kernel doesn't tell the carrier when a node that doesn't listen
@@ -467,20 +430,43 @@ test.describe("distribution", () => {
     expect(await b.waitForEvent("peers")).toEqual({ peers: 1 });
   });
 
-  // A transport that throws fails the boot when it's set up, and can't stop
-  // the shutdown when it's told that the node stopped
+  // A transport that throws fails distribution's start, rather than the VM,
+  // and a handler that throws can't stop the shutdown when it's told that the
+  // node stopped
   test("a transport that throws", async ({ page }) => {
     const result = await page.evaluate(async () => {
+      const waitFor = (popcorn: Popcorn, key: string) =>
+        new Promise<unknown>((resolve) => {
+          popcorn.onEvent((event) => {
+            if (typeof event === "object" && event !== null && key in event) {
+              resolve((event as Record<string, unknown>)[key]);
+            }
+          });
+        });
+
       const failing = new window.Popcorn({
-        distribution: () => {
-          throw new Error("no transport");
+        beam: {
+          extraArgs: [
+            "-eval",
+            `true = register(dist_test, self()),
+             Started = net_kernel:start('a@popcorn', #{name_domain => longnames}),
+             ok = wasm:send(#{started => element(1, Started)}),
+             receive stop -> ok end.`,
+          ],
+        },
+        extensions: {
+          popcorn_dist: {
+            transport: () => {
+              throw new Error("no transport");
+            },
+          },
         },
       });
-      const bootError = await failing.boot().then(
-        () => null,
-        (error: { serialize(): unknown }) => error.serialize(),
-      );
-      const sendAfterBoot = await failing.trySend("dist_test");
+      const started = waitFor(failing, "started");
+      await failing.boot();
+      const startedResult = await started;
+      const sendAfterFailure = await failing.trySend("dist_test");
+      failing.deinit();
 
       let events = 0;
       const popcorn = new window.Popcorn({
@@ -492,8 +478,12 @@ test.describe("distribution", () => {
              Loop().`,
           ],
         },
-        distribution: () => (event) => {
-          if (event.type === "node_stopped") throw new Error("handler failed");
+        extensions: {
+          popcorn_dist: {
+            transport: () => (event: { type: string }) => {
+              if (event.type === "node_stopped") throw new Error("handler failed");
+            },
+          },
         },
         onEvent: () => {
           events += 1;
@@ -512,8 +502,8 @@ test.describe("distribution", () => {
       const sendAfterDeinit = await popcorn.trySend("dist_test");
 
       return {
-        bootError,
-        sendAfterBoot: sendAfterBoot.ok,
+        started: startedResult,
+        sendAfterFailure: sendAfterFailure.ok,
         thrown,
         eventsAfterDeinit: events - eventsAtDeinit,
         sendAfterDeinit: sendAfterDeinit.ok,
@@ -521,12 +511,10 @@ test.describe("distribution", () => {
     });
 
     expect(result).toEqual({
-      bootError: {
-        t: "vm:exited",
-        data: { reason: "error", data: "Error: no transport" },
-      },
-      sendAfterBoot: false,
-      thrown: "Error: handler failed",
+      started: "error",
+      // The VM keeps running
+      sendAfterFailure: true,
+      thrown: null,
       eventsAfterDeinit: 0,
       sendAfterDeinit: false,
     });
@@ -555,7 +543,6 @@ test.describe("distribution", () => {
       beam: {
         extraArgs: [
           ...["-name", "b@popcorn", "-setcookie", "popcorn"],
-          ...["-kernel", "start_distribution", "true"],
         ],
         env: { POPCORN_STARTUP_EVENT: "dist_connect" },
       },

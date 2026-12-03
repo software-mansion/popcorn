@@ -8,7 +8,6 @@ import {
 } from "@playwright/test";
 import type {
   atom,
-  createDistributionRelay,
   DistConnectionEvent,
   DistTransport,
   Popcorn,
@@ -28,15 +27,14 @@ declare global {
     popcorn: {
       atom: typeof atom;
       tuple: typeof tuple;
-      createDistributionRelay: typeof createDistributionRelay;
     };
     distTransports?: Map<string, DistTransport>;
   }
 }
 
 /** The e2e page's transport for the distribution, as functions can't be
- * passed to it: the page's relay, or a MessageChannel between two instances,
- * as a custom transport would */
+ * passed to it: popcorn_dist's relay, which the page's VMs share, or a
+ * MessageChannel between two instances, as a custom transport would */
 export type DistTransportName = "relay" | "channel";
 type InitOptions = PopcornOpts & { transport?: DistTransportName };
 type BootResult = Result<null>;
@@ -225,16 +223,13 @@ function createOtp(id: string): Otp {
     if (!condition) throw new Error(message);
   }
 
-  // The page has one transport of each kind, which its instances share
-  function distTransport(name: DistTransportName): DistTransport {
+  // The page has one channel, which its two instances share
+  function sharedChannelTransport(): DistTransport {
     window.distTransports ??= new Map();
-    let transport = window.distTransports.get(name);
+    let transport = window.distTransports.get("channel");
     if (transport === undefined) {
-      transport =
-        name === "relay"
-          ? window.popcorn.createDistributionRelay()
-          : channelTransport();
-      window.distTransports.set(name, transport);
+      transport = channelTransport();
+      window.distTransports.set("channel", transport);
     }
     return transport;
   }
@@ -375,9 +370,13 @@ function createOtp(id: string): Otp {
       const { transport, ...popcornOptions } = options;
       return {
         ...popcornOptions,
-        ...(transport === undefined
-          ? {}
-          : { distribution: distTransport(transport) }),
+        ...(transport === "channel"
+          ? {
+              extensions: {
+                popcorn_dist: { transport: sharedChannelTransport() },
+              },
+            }
+          : {}),
         onStdout: (text) => console.log(`${this.logPrefix} stdout:`, text),
         onStderr: (text) => console.error(`${this.logPrefix} stderr:`, text),
         onError: (event) => {
