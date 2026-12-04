@@ -2,9 +2,13 @@ defmodule LivebookWasm.Plug.Socket do
   @moduledoc false
   # Drives a WebSock handler whose other end is JavaScript, as a web server's
   # WebSocket connection process does for a client. See LivebookWasm.Plug.
-
-  # The idle timeout when the upgrade doesn't set one, as in Bandit
-  @default_timeout 60_000
+  #
+  # Unlike a web server's, it has no idle timeout, which is there for the
+  # connections that a network drops: the page and the VM share the browser's
+  # tab. A page that's quiet has its timers throttled, as in a background tab,
+  # or stopped, as when the computer sleeps, and closing its socket then made
+  # Livebook reload its page. The page closes its sockets when Livebook's page
+  # unloads.
 
   def run(websock, state, opts, id) do
     if fullsweep_after = opts[:fullsweep_after] do
@@ -15,7 +19,7 @@ defmodule LivebookWasm.Plug.Socket do
       Process.flag(:max_heap_size, max_heap_size)
     end
 
-    socket = %{websock: websock, id: id, timeout: Keyword.get(opts, :timeout, @default_timeout)}
+    socket = %{websock: websock, id: id}
     handle(socket, :init, [state])
   end
 
@@ -32,10 +36,6 @@ defmodule LivebookWasm.Plug.Socket do
 
       message ->
         handle(socket, :handle_info, [message, state])
-    after
-      socket.timeout ->
-        close(socket, 1000)
-        terminate(socket, :timeout, state)
     end
   end
 
@@ -45,7 +45,7 @@ defmodule LivebookWasm.Plug.Socket do
         apply(socket.websock, callback, args)
       catch
         kind, reason ->
-          close(socket, 1011)
+          close(socket, 1011, "crash")
           :erlang.raise(kind, reason, __STACKTRACE__)
       end
 
@@ -74,7 +74,7 @@ defmodule LivebookWasm.Plug.Socket do
 
   defp stop(socket, reason, detail, messages, state) do
     push(socket, messages)
-    close(socket, if(is_integer(detail), do: detail, else: elem(detail, 0)))
+    close(socket, if(is_integer(detail), do: detail, else: elem(detail, 0)), "stop")
 
     reason =
       case reason do
@@ -100,7 +100,8 @@ defmodule LivebookWasm.Plug.Socket do
     end
   end
 
-  defp close(socket, code) do
-    Popcorn.JS.send(%{popcorn_socket: socket.id, close: code})
+  # Why, for the page's reports: "stop" or "crash"
+  defp close(socket, code, reason) do
+    Popcorn.JS.send(%{popcorn_socket: socket.id, close: code, reason: reason})
   end
 end

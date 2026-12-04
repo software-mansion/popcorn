@@ -33,7 +33,11 @@ defmodule LivebookWasm.Plug do
   `{binary: data}` and closes it with `{close: code}`. The socket's frames
   arrive in `popcorn.onEvent()` as `{popcorn_socket: id, text: data}` or
   `{popcorn_socket: id, binary: data}`, and its close as
-  `{popcorn_socket: id, close: code}`.
+  `{popcorn_socket: id, close: code, reason: reason}`, where the reason is
+  `"stop"`, when the handler stops it, or `"crash"`, when the handler raises.
+  The process exits after the close, so a frame sent meanwhile finds it gone.
+  Sockets have no idle timeout, unlike a web server's: see
+  `LivebookWasm.Plug.Socket`.
 
   ## Options
 
