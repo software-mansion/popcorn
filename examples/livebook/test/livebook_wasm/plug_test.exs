@@ -29,6 +29,8 @@ defmodule LivebookWasm.PlugTest do
     def handle_in({"stop with detail", opcode: :text}, test_pid),
       do: {:stop, :done, {4000, "bye"}, [{:text, "last"}], test_pid}
 
+    def handle_in({"crash", opcode: :text}, _test_pid), do: raise("crashed")
+
     def handle_in({data, opcode: opcode}, test_pid),
       do: {:push, {opcode, ["echo:", data]}, test_pid}
 
@@ -201,7 +203,7 @@ defmodule LivebookWasm.PlugTest do
       assert_receive {:js, %{popcorn_socket: ^id, text: "info::tick"}}
 
       send(socket, {:wasm, %{"text" => "stop"}})
-      assert_receive {:js, %{popcorn_socket: ^id, close: 1000}}
+      assert_receive {:js, %{popcorn_socket: ^id, close: 1000, reason: "stop"}}
       assert_receive {:terminate, :normal}
     end
 
@@ -210,8 +212,19 @@ defmodule LivebookWasm.PlugTest do
 
       send(socket, {:wasm, %{"text" => "stop with detail"}})
       assert_receive {:js, %{popcorn_socket: ^id, text: "last"}}
-      assert_receive {:js, %{popcorn_socket: ^id, close: 4000}}
+      assert_receive {:js, %{popcorn_socket: ^id, close: 4000, reason: "stop"}}
       assert_receive {:terminate, {:error, :done}}
+    end
+
+    test "are closed when the handler raises", %{name: name} do
+      assert %{status: 101, socket: socket, id: id} = request(name, "GET", "/upgrade")
+      ref = Process.monitor(socket)
+
+      capture_log(fn ->
+        send(socket, {:wasm, %{"text" => "crash"}})
+        assert_receive {:js, %{popcorn_socket: ^id, close: 1011, reason: "crash"}}
+        assert_receive {:DOWN, ^ref, :process, ^socket, {%RuntimeError{}, _stacktrace}}
+      end)
     end
 
     test "are closed by JavaScript", %{name: name} do
@@ -223,10 +236,12 @@ defmodule LivebookWasm.PlugTest do
       assert_receive {:DOWN, ^ref, :process, ^socket, :normal}
     end
 
-    test "time out when idle", %{name: name} do
-      assert %{status: 101, id: id} = request(name, "GET", "/upgrade?timeout=10")
-      assert_receive {:js, %{popcorn_socket: ^id, close: 1000}}
-      assert_receive {:terminate, :timeout}
+    test "don't time out when idle", %{name: name} do
+      assert %{status: 101, socket: socket, id: id} =
+               request(name, "GET", "/upgrade?timeout=10")
+
+      refute_receive {:js, %{popcorn_socket: ^id, close: _code}}, 100
+      assert Process.alive?(socket)
     end
 
     test "upgrade through WebSockAdapter", %{name: name} do

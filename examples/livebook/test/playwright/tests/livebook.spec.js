@@ -503,6 +503,43 @@ test("Req requests with the browser's fetch()", async () => {
   );
 });
 
+// A socket process in Livebook's VM can be gone before the page learns that
+// its socket closed, as when its handler stops. Killed here, so with no close
+// event, from the notebook's VM, a node that Livebook's connects. The page's
+// next frame finds it gone, and its socket reconnects, rather than at
+// Phoenix's heartbeat timeout, 30 s later, with the sends' errors.
+test("a WebSocket whose socket process is gone reconnects", async () => {
+  const from = logs.length;
+  const session = sessionFrame();
+  await session.evaluate(() => {
+    window.killedConn = window.liveSocket.getSocket().conn;
+  });
+  await run(
+    `livebook = Enum.find(Node.list(:hidden), &String.starts_with?(Atom.to_string(&1), "livebook_"))\n` +
+      `for pid <- :erpc.call(livebook, Process, :list, []), ` +
+      `{:current_function, {LivebookWasm.Plug.Socket, _, _}} <- [:erpc.call(livebook, Process, :info, [pid, :current_function])], ` +
+      `do: Process.exit(pid, :kill)`,
+  );
+
+  // Phoenix's heartbeats, the page's next frames, until it has a new socket
+  await expect
+    .poll(
+      () =>
+        session.evaluate(() => {
+          const socket = window.liveSocket.getSocket();
+          if (socket.conn === window.killedConn) socket.sendHeartbeat();
+          return socket.conn !== window.killedConn && socket.isConnected();
+        }),
+      { message: "the page reconnected", timeout: 20_000 },
+    )
+    .toBe(true);
+  await evaluate("{:reconnected, 1 + 1}", "{:reconnected, 2}");
+  const errors = logs
+    .slice(from)
+    .filter((line) => /listener not found/.test(line));
+  expect(errors, "the sends to the socket process").toEqual([]);
+});
+
 // Mix.install/2 installs once per VM
 test("another notebook installs other packages in a VM of its own", async () => {
   test.setTimeout(660_000);

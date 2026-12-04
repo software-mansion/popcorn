@@ -1,6 +1,7 @@
 // Reports the example's failures to Sentry, once docker/popbook.Dockerfile has
 // set a DSN in index.html: the shell page's JavaScript errors, Livebook's VM's
-// crashes, and the VMs that boot or don't.
+// crashes, the VMs that boot or don't, and the WebSockets of Livebook's page
+// whose socket processes in Livebook's VM failed.
 //
 // Notebooks run their code in VMs of their own, and their outputs' JavaScript
 // in frames of their own, so their errors aren't the shell page's. A notebook's
@@ -104,6 +105,44 @@ export function reportBootFailure(vm, error) {
       level: "error",
       tags: { vm, boot: tag },
       contexts: { boot: details },
+    }),
+  );
+}
+
+// A notebook's VM that didn't boot after Livebook had stopped waiting for it,
+// and whether that's as its runtime was disconnected
+export function reportRuntimeGone(details) {
+  report((Sentry) =>
+    Sentry.captureMessage("A notebook's VM didn't boot after Livebook stopped waiting for it", {
+      level: "warning",
+      tags: { vm: "notebook" },
+      contexts: { runtime: details },
+    }),
+  );
+}
+
+// The WebSockets of Livebook's page, see index.html, by their paths, like
+// /live/websocket, with their ages and close codes
+
+// A socket process that was gone without closing its socket, so that the page
+// would have only learned it at Phoenix's heartbeat timeout
+export function reportSocketGone(socket) {
+  report((Sentry) =>
+    Sentry.captureMessage("A WebSocket's socket process was gone without closing it", {
+      level: "error",
+      tags: { socket: socket.socket },
+      contexts: { socket },
+    }),
+  );
+}
+
+// A socket's handler that raised in Livebook's VM, which logs the error
+export function reportSocketCrash(socket) {
+  report((Sentry) =>
+    Sentry.captureMessage("A WebSocket's handler crashed in Livebook's VM", {
+      level: "error",
+      tags: { socket: socket.socket },
+      contexts: { socket },
     }),
   );
 }
