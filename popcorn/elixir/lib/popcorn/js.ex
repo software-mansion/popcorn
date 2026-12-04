@@ -21,8 +21,7 @@ end
 defmodule Popcorn.JS.Mock do
   @moduledoc false
 
-  def await_ready(_opts), do: :ok
-  def run_js(_code, _args, _opts), do: nil
+  def request(_message, _opts), do: %{"ok" => true, "value" => nil}
   def send(_message), do: :ok
   def bytes(binary), do: {:__wasm_bytes__, binary}
 end
@@ -92,7 +91,7 @@ defmodule Popcorn.JS do
   """
   @spec available?() :: boolean()
   def available? do
-    Code.ensure_loaded?(:wasm) and function_exported?(:wasm, :run_js, 3)
+    Code.ensure_loaded?(:wasm) and function_exported?(:wasm, :request, 2)
   end
 
   @doc """
@@ -126,9 +125,7 @@ defmodule Popcorn.JS do
   """
   @spec await_ready(run_opts()) :: :ok | {:error, :timeout}
   def await_ready(opts \\ []) when is_list(opts) do
-    bridge().await_ready(opts)
-  catch
-    :error, :await_ready_timeout -> {:error, :timeout}
+    with {:ok, _ready} <- request("await_ready", %{}, opts), do: :ok
   end
 
   @doc """
@@ -173,11 +170,7 @@ defmodule Popcorn.JS do
   @spec run(String.t(), map(), run_opts()) ::
           {:ok, term()} | {:error, :timeout | {:js, term()}}
   def run(code, args \\ %{}, opts \\ []) when is_binary(code) and is_map(args) do
-    {:ok, bridge().run_js(code, args, opts)}
-  catch
-    # Bridge own errors. `rescue` normalizes into structs which we *don't* want.
-    :error, :run_js_timeout -> {:error, :timeout}
-    :error, {:run_js, reason} -> {:error, {:js, reason}}
+    request("run_js", %{code: code, args: args}, opts)
   end
 
   @doc """
@@ -213,6 +206,27 @@ defmodule Popcorn.JS do
   def send(message) do
     bridge().send(message)
   end
+
+  defp request(name, args, opts) do
+    case bridge().request(%{name: name, args: args}, opts) do
+      %{"ok" => true, "value" => value} ->
+        {:ok, value}
+
+      %{"ok" => false, "error" => %{"unserializable" => reason}} ->
+        {:error, {:js, {:unserializable, parse_reason(reason)}}}
+
+      %{"ok" => false, "error" => error} ->
+        {:error, {:js, error}}
+    end
+  catch
+    :error, :request_timeout -> {:error, :timeout}
+  end
+
+  defp parse_reason("cyclic-object"), do: :cyclic_object
+  defp parse_reason("non-plain-object"), do: :non_plain_object
+  defp parse_reason("lossy-int"), do: :lossy_int
+  defp parse_reason("non-finite-float"), do: :non_finite_float
+  defp parse_reason("unsupported"), do: :unsupported
 
   defp bridge do
     Application.get_env(:popcorn, :wasm_bridge) || default_bridge()

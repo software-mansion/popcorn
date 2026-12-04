@@ -44,7 +44,10 @@ FakeBridge.stub_fetch(:never_replies)
 assert Popcorn.Fetch.request(request, timeout: 0) == {:error, :timeout}
 assert FakeBridge.fetch_aborted?()
 
-Code.compile_string("defmodule :wasm do\n  def run_js(_, _, _), do: nil\nend")
+Code.compile_string(
+  "defmodule :wasm do\n  def request(_, _), do: %{\"ok\" => true, \"value\" => nil}\nend"
+)
+
 assert Popcorn.JS.available?()
 assert {:ok, supervisor} = Popcorn.Application.start(:normal, [])
 assert is_pid(Process.whereis(:popcorn_proxy))
