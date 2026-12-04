@@ -1,7 +1,8 @@
 // Reports the example's failures to Sentry, once docker/popbook.Dockerfile has
 // set a DSN in index.html: the shell page's JavaScript errors, Livebook's VM's
-// crashes, the VMs that boot or don't, and the WebSockets of Livebook's page
-// whose socket processes in Livebook's VM failed.
+// crashes, the VMs that boot or don't, the WebSockets of Livebook's page whose
+// socket processes in Livebook's VM failed, and the browsers that can't run
+// the demo.
 //
 // Notebooks run their code in VMs of their own, and their outputs' JavaScript
 // in frames of their own, so their errors aren't the shell page's. A notebook's
@@ -143,6 +144,17 @@ export function reportSocketCrash(socket) {
       level: "error",
       tags: { socket: socket.socket },
       contexts: { socket },
+    }),
+  );
+}
+
+// A browser that lacks APIs that the demo needs, like Service Workers in apps'
+// built-in browsers or in Apple's Lockdown Mode, so that the demo doesn't start
+export function reportUnsupported(missing) {
+  report((Sentry) =>
+    Sentry.captureMessage(`Unsupported browser: no ${missing.join(" or ")}`, {
+      level: "warning",
+      tags: { unsupported: missing.join(", ") },
     }),
   );
 }
