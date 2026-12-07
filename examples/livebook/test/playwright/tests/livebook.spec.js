@@ -585,6 +585,31 @@ test("reconnecting replaces the notebook's VM", async () => {
 // Mix's output warns.
 test("Mix.install installs GitHub's repositories", async () => {
   test.setTimeout(660_000);
+  // GitHub's API allows an IP address 60 requests an hour without a token.
+  // CI's runners share theirs with other jobs, so there the API gets the
+  // workflow's token, which has a limit of its own. Elsewhere, the test runs
+  // if the address has requests left, which asking doesn't take.
+  const api = "https://api.github.com/**";
+  const token = process.env.GITHUB_TOKEN;
+  if (token) {
+    await context.route(api, (route) =>
+      route.continue({
+        headers: {
+          ...route.request().headers(),
+          authorization: `Bearer ${token}`,
+        },
+      }),
+    );
+  } else {
+    const limit = await context.request.get(
+      "https://api.github.com/rate_limit",
+    );
+    const remaining = (await limit.json()).resources?.core?.remaining ?? 0;
+    test.skip(
+      remaining < 5,
+      `GitHub's API allows only ${remaining} more requests`,
+    );
+  }
   const failing = "https://ungh.cc/repos/dashbitco/nimble_ownership/**";
   await context.route(failing, (route) => route.abort());
   try {
@@ -621,6 +646,7 @@ test("Mix.install installs GitHub's repositories", async () => {
     expect(log).not.toMatch(/(nimble_options|gen_stage) was resolved/);
   } finally {
     await context.unroute(failing);
+    await context.unroute(api);
   }
 });
 
