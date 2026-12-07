@@ -95,7 +95,7 @@ test("throwing APIs", async ({ page }) => {
     STOPPABLE_GEN_SERVER.replace(
       "ok = wasm:send(#{genserver_ready => true}),",
       `true = register(controller, self()),
-     0 = wasm:run_js(<<"async (_, {call, cast, send}) => {
+     0 = 'Elixir.Popcorn.JS':'run!'(<<"async (_, {call, cast, send}) => {
        await cast('counter', ['add', 0]);
        await send('controller', {});
        return await call('counter', 'get');

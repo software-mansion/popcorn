@@ -6,7 +6,7 @@ test.describe("pid", () => {
     const boot = await otp.tryBoot(
       evalOpts(`
           true = register(controller, self()),
-          wasm:run_js(
+          'Elixir.Popcorn.JS':'run!'(
             <<"(args, {trySend}) => {
               setTimeout(() => trySend('controller', {delayed: true}), 10);
               return null;
@@ -28,13 +28,13 @@ test.describe("pid", () => {
     const boot = await otp.tryBoot(
       evalOpts(`
           Self = self(),
-          Self = wasm:run_js(<<"({target}) => target">>, #{target => Self}),
+          Self = 'Elixir.Popcorn.JS':'run!'(<<"({target}) => target">>, #{target => Self}),
           #{<<"nested">> := #{<<"pid">> := Self}, <<"list">> := [Self]} =
-            wasm:run_js(
+            'Elixir.Popcorn.JS':'run!'(
               <<"({target}) => ({nested: {pid: target}, list: [target]})">>,
               #{target => Self}
             ),
-          wasm:run_js(
+          'Elixir.Popcorn.JS':'run!'(
             <<"(args, {trySend}) => {
               trySend(args.target, {forwarded: args.target});
               return null;
@@ -60,7 +60,7 @@ test.describe("pid", () => {
           Dead = spawn(fun() -> ok end),
           Ref = erlang:monitor(process, Dead),
           receive {'DOWN', Ref, process, Dead, _} -> ok end,
-          Ok = wasm:run_js(
+          Ok = 'Elixir.Popcorn.JS':'run!'(
             <<"(args, {trySend}) => trySend(args.target, {}).then(result => result.ok)">>,
             #{target => Dead}
           ),

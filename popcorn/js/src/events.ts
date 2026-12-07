@@ -102,14 +102,8 @@ type BridgeEnvelope =
       data: string;
     }
   | {
-      type: "run_js";
-      code: string;
-      args: AnyValue;
-      reply_to: string;
-      return: "value" | "ref";
-    }
-  | {
-      type: "await_ready";
+      type: "request";
+      data?: AnyValue;
       reply_to: string;
     };
 
@@ -138,8 +132,7 @@ export function readWorkerEvent(value: unknown): VmToMainEvent {
     case "otp:stderr":
     case "otp:error":
     case "otp:message":
-    case "otp:run_js":
-    case "otp:await-ready":
+    case "otp:request":
     case "otp:tracked-value-delete":
     case "popcorn:boot-assets-ready":
     case "popcorn:boot-vm-ready":
@@ -181,7 +174,7 @@ export function deserializeBridgeMessage(
   text: string,
 ): Extract<
   BeamEvent,
-  { type: "otp:message" | "otp:error" | "otp:run_js" | "otp:await-ready" }
+  { type: "otp:message" | "otp:error" | "otp:request" }
 > | null {
   try {
     const parsed = JSON.parse(text) as unknown;
@@ -195,20 +188,13 @@ export function deserializeBridgeMessage(
           type: "otp:error",
           payload: { kind: "error", data: parsed.data },
         };
-      case "run_js":
+      case "request":
         return {
-          type: "otp:run_js",
+          type: "otp:request",
           payload: {
-            code: parsed.code,
-            args: parsed.args,
+            data: parsed.data,
             replyTo: base64ToBytes(parsed.reply_to),
-            return: parsed.return,
           },
-        };
-      case "await_ready":
-        return {
-          type: "otp:await-ready",
-          payload: { replyTo: base64ToBytes(parsed.reply_to) },
         };
       default:
         return null;
@@ -243,8 +229,7 @@ function isBridgeEnvelope(value: unknown): value is BridgeEnvelope {
   const KNOWN_MESSAGE_TYPES: unknown[] = [
     "vm_message",
     "vm_error",
-    "run_js",
-    "await_ready",
+    "request",
   ];
   const data = objectWithKeys(value, ["type"]);
   return data !== null && KNOWN_MESSAGE_TYPES.includes(data.type);
