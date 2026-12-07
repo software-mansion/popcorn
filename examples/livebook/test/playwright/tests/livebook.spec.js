@@ -784,3 +784,38 @@ for (const [frame, request] of [
     }
   });
 }
+
+// Apps' built-in browsers, like WebKit's views in iOS apps, and Apple's Lockdown
+// Mode have no Service Workers, which the demo can't do without, so the card
+// says so rather than loading forever
+test("the card shows that the browser lacks Service Workers", async () => {
+  const unsupported = await context.newPage();
+  watch(unsupported, "[unsupported tab] ");
+  const errors = [];
+  unsupported.on("pageerror", (error) => errors.push(error.message));
+  await unsupported.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "serviceWorker", {
+      get: () => undefined,
+    });
+  });
+  try {
+    await unsupported.goto("/");
+    await expect(unsupported.locator("#status")).toHaveAttribute(
+      "data-state",
+      "error",
+    );
+    await expect(unsupported.locator("#status-text")).toHaveText(
+      "This browser lacks APIs that the demo needs: Service Workers. " +
+        "If you're in an app's built-in browser, open the page in a browser app instead. " +
+        "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+    );
+    await expect(unsupported.locator("#card")).toBeVisible();
+    await expect(unsupported.locator("#loader")).toHaveAttribute(
+      "data-state",
+      "error",
+    );
+    expect(errors).toEqual([]);
+  } finally {
+    await unsupported.close();
+  }
+});

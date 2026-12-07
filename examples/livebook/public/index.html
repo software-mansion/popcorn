@@ -406,6 +406,7 @@
         reportRuntimeGone,
         reportSocketCrash,
         reportSocketGone,
+        reportUnsupported,
         reportVmCrash,
         startSentry,
       } from "/sentry.js";
@@ -459,6 +460,25 @@
         if (!button.contains(target) && !card.contains(target)) hideCard();
       });
       document.addEventListener("keydown", hideOnEscape);
+
+      // The browser's APIs that the demo can't do without. Apps' built-in
+      // browsers, like WebKit's views in iOS apps, have no Service Workers,
+      // and Apple's Lockdown Mode turns off Service Workers and Web Locks.
+      const missing = [
+        ["Service Workers", navigator.serviceWorker],
+        ["Web Locks", navigator.locks],
+      ].flatMap(([name, api]) => (api ? [] : [name]));
+      if (missing.length > 0) {
+        status(
+          `This browser lacks APIs that the demo needs: ${missing.join(" and ")}.
+          If you're in an app's built-in browser, open the page in a browser app instead.
+          If you use Apple's Lockdown Mode, consider excluding this site from it.`,
+          "error",
+        );
+        reportUnsupported(missing);
+        // Nothing else can run
+        await new Promise(() => {});
+      }
       status("Loading VM…");
 
       // Livebook's pages are watched for clicks, rather than the shell for
