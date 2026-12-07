@@ -774,13 +774,65 @@ test("a notebook uploads through the form", async () => {
   expect(await page.evaluate(() => window.statusStates)).not.toContain("error");
 });
 
+// Popcorn's card reloads Livebook's page only. Reloading the tab would lose its
+// VMs, and so its notebooks, with their changes.
+test("the card's button reloads Livebook's page", async () => {
+  const livebook = await (await page.$("#livebook")).contentFrame();
+  const url = livebook.url();
+  const vms = await page.locator("#notebook-vms").textContent();
+  // A change to the notebook, which Livebook's session has once the editor has
+  // synced it
+  await cell.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type("1 + 2 # before the reload");
+  await page.waitForTimeout(500);
+
+  // Livebook's states, and what was there before the reload
+  await page.evaluate(() => {
+    window.beforeReload = true;
+    const text = document.querySelector("#status-text");
+    window.statusTexts = [];
+    new MutationObserver(() =>
+      window.statusTexts.push(text.textContent),
+    ).observe(text, { childList: true });
+  });
+  await livebook.evaluate(() => (window.beforeReload = true));
+
+  await page.locator("#popcorn").click();
+  const reloaded = page.waitForEvent(
+    "framenavigated",
+    (frame) => frame === livebook,
+  );
+  await page.locator("#reload").click();
+  await reloaded;
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "ready");
+  expect(await page.evaluate(() => window.statusTexts)).toEqual([
+    "Reloading its page…",
+    "Running",
+  ]);
+  expect(await livebook.evaluate(() => window.beforeReload)).toBeUndefined();
+  expect(livebook.url()).toBe(url);
+  expect(await page.evaluate(() => window.beforeReload), "the shell").toBe(
+    true,
+  );
+  await expect(cell.locator(".cm-content")).toHaveText(
+    "1 + 2 # before the reload",
+  );
+  await expect(page.locator("#notebook-vms")).toHaveText(vms);
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#card")).toBeHidden();
+});
+
 // Popcorn's card says that Livebook runs only once its page has loaded and
 // connected. The relay frame, which Livebook's pages load through, and
 // Livebook's pages load scripts from the server, which can stop after
-// Livebook's VM has started.
-for (const [frame, request] of [
-  ["the relay frame", 1],
-  ["Livebook's page", 2],
+// Livebook's VM has started. The card's button reloads Livebook's page, which
+// then loads the script, unless the relay frame failed, which has no Livebook's
+// page.
+for (const [frame, request, reloads] of [
+  ["the relay frame", 1, false],
+  ["Livebook's page", 2, true],
 ]) {
   test(`the card shows that Livebook's page didn't load, without ${frame}'s script`, async () => {
     const failing = await context.newPage();
@@ -805,6 +857,20 @@ for (const [frame, request] of [
         "data-state",
         "error",
       );
+
+      if (!reloads) {
+        await expect(failing.locator("#reload")).toBeHidden();
+        return;
+      }
+      await failing.locator("#reload").click();
+      await expect(failing.locator("#status")).toHaveAttribute(
+        "data-state",
+        "ready",
+      );
+      await expect(failing.locator("#status-text")).toHaveText("Running");
+      // The card that opened for the failure closes, and the loader goes
+      await expect(failing.locator("#card")).toBeHidden();
+      await expect(failing.locator("#loader")).toHaveCount(0);
     } finally {
       await failing.close();
     }
