@@ -703,6 +703,24 @@ test("livebook.dev recognizes the example as a Livebook", async () => {
   expect(await resp.json()).toEqual({ application: "livebook" });
 });
 
+// Slack's and X's link previews, from the shell page's tags, with an image
+// that the example serves
+test("link previews show the example's screenshot", async () => {
+  const meta = (key) =>
+    page.locator(`meta[property="${key}"], meta[name="${key}"]`).getAttribute("content");
+  expect(await meta("twitter:card")).toBe("summary_large_image");
+  // Absolute, as the crawlers need, or new URL() throws
+  const image = new URL(await meta("og:image"));
+  const resp = await page.request.get(image.pathname);
+  expect(resp.headers()["content-type"]).toBe("image/png");
+  // From the PNG's header
+  const png = await resp.body();
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([
+    Number(await meta("og:image:width")),
+    Number(await meta("og:image:height")),
+  ]);
+});
+
 // Where livebook.dev's "Run in Livebook" badges send people, with the
 // example's address as their Livebook's
 test("a link opens a notebook from GitHub", async () => {
