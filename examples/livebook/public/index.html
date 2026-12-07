@@ -174,6 +174,35 @@
         background: var(--cream);
         box-shadow: 0 8px 24px rgb(48 27 5 / 0.14);
       }
+      /* Popcorn's link, with the feedback form's at the row's end */
+      #card header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 16px;
+      }
+      /* The feedback form's link and the button that reloads Livebook's page */
+      #card .pill {
+        padding: 3px 12px;
+        border: 1.5px solid var(--ink);
+        border-radius: 999px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink);
+        background: none;
+        text-decoration: none;
+        cursor: pointer;
+        transition:
+          color 0.15s,
+          border-color 0.15s;
+      }
+      #card .pill:hover,
+      #card .pill:focus-visible {
+        border-color: var(--orange);
+        color: var(--orange);
+      }
       #card .title {
         display: inline-flex;
         align-items: center;
@@ -259,6 +288,21 @@
       }
       #status[data-state="error"] {
         color: var(--red);
+      }
+      /* Livebook's state, with the button that reloads its page at the end */
+      #card .livebook {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      #card .livebook .pill {
+        flex: none;
+        padding: 1px 10px;
+        font-size: 12px;
+      }
+      #card .livebook .pill[hidden] {
+        display: none;
       }
       #card footer {
         margin-top: 16px;
@@ -350,11 +394,14 @@
       <span class="dot" aria-hidden="true"></span>
     </button>
     <section id="card" popover="manual" aria-label="Popcorn">
-      <a class="title" href="https://popcorn.swmansion.com" target="_blank" rel="noreferrer">
-        <span class="mark" aria-hidden="true"></span>
-        Popcorn
-        <span class="arrow" aria-hidden="true">↗</span>
-      </a>
+      <header>
+        <a class="title" href="https://popcorn.swmansion.com" target="_blank" rel="noreferrer">
+          <span class="mark" aria-hidden="true"></span>
+          Popcorn
+          <span class="arrow" aria-hidden="true">↗</span>
+        </a>
+        <a class="pill" href="https://forms.gle/86penvFLYPGQgbrN7" target="_blank" rel="noreferrer">Report feedback</a>
+      </header>
       <p>This is Popcorn-based Livebook, running in this browser tab.
         Popcorn runs the BEAM in WebAssembly, so the code never leaves the browser.
         Each notebook is a separate VM, like in regular Livebook. Notebooks are saved
@@ -381,7 +428,12 @@
       </div>
       <dl>
         <dt>Livebook</dt>
-        <dd id="status" role="status" data-state="loading"><span id="status-text">Loading VM…</span></dd>
+        <dd class="livebook">
+          <span id="status" role="status" data-state="loading"><span id="status-text">Loading VM…</span></span>
+          <!-- Unlike reloading the tab, which would lose its notebooks -->
+          <button id="reload" class="pill" type="button" hidden
+            title="Reload Livebook's page. Its notebooks and their VMs keep running.">Reload</button>
+        </dd>
         <dt>Notebook VMs</dt>
         <dd id="notebook-vms">None</dd>
       </dl>
@@ -827,8 +879,11 @@
         // Livebook's links, like /import?url=…, open in the tab's Livebook
         const path = location.pathname === "/index.html" ? "/" : location.pathname;
         const frame = addFrame(`${base}${path}${location.search}`, { id: "livebook" });
-        watchLivebook(frame, "Running");
+        const livebook = watchLivebook(frame, "Running");
         hideCardFrom(frame);
+        const reload = document.querySelector("#reload");
+        reload.addEventListener("click", livebook.reload);
+        reload.hidden = false;
         await loaded(frame);
 
         // Livebook has opened the link by the time its page loads, so reloading
@@ -861,12 +916,15 @@
 
       // Livebook's page is ready once its LiveView connects to the VM, through
       // the shell's WebSockets. The card shows that, also for the pages that the
-      // frame opens later, and when the connection drops.
+      // frame opens later, and when the connection drops. Its reload() reloads
+      // the page.
       function watchLivebook(frame, ready) {
         let shown;
         let connected = false;
         let timer;
         let observer;
+        // The page's, which the browser's error page, of another origin, hides
+        let url = frame.src;
         const show = (text, state) => {
           if (text === shown) return;
           shown = text;
@@ -903,6 +961,11 @@
         giveUpAfter(timeoutsMs.boot, "Its page didn't load");
         frame.addEventListener("load", () => {
           observer?.disconnect();
+          try {
+            url = frame.contentWindow.location.href;
+          } catch {
+            // The browser's error page
+          }
           const failure = frameFailure(frame);
           if (failure) {
             clearTimeout(timer);
@@ -921,6 +984,22 @@
           giveUpAfter(30_000, "Its page didn't connect to the VM");
           check(doc);
         });
+
+        // Only the page reloads. The VMs keep running, and so do Livebook's
+        // sessions, which have the notebooks and their changes, as with the
+        // pages that the frame opens.
+        const reload = () => {
+          show("Reloading its page…", "loading");
+          giveUpAfter(timeoutsMs.boot, "Its page didn't load");
+          try {
+            frame.contentWindow.location.reload();
+          } catch {
+            // The browser's error page, of another origin, which can only be
+            // navigated away from
+            frame.src = url;
+          }
+        };
+        return { reload };
       }
 
       async function prefetchNotebookVm() {
