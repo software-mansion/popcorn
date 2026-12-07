@@ -1,0 +1,129 @@
+name: Test Livebook
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "examples/livebook/**"
+      - "popcorn/**"
+      - "scripts/_common.sh"
+      - "scripts/build-beam.sh"
+      - "scripts/build-openssl.sh"
+      - "scripts/export-otp-apps.escript"
+      - "scripts/patch-beam.sh"
+      - "scripts/runtime-manifest.sh"
+      - ".github/workflows/test_livebook.yml"
+      - ".github/workflows/_build_otp.yml"
+      - ".github/actions/build-otp-wasm/**"
+      - ".github/actions/read-otp-toolchain/**"
+      - ".github/actions/setup-mix-cache/**"
+      - ".github/actions/setup-workspace/**"
+      - "mise.toml"
+      - "pnpm-workspace.yaml"
+      - "pnpm-lock.yaml"
+      - "package.json"
+      - ".npmrc"
+
+concurrency:
+  group: test-livebook-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI: true
+  PW_CHANNEL: chrome
+  # Offline, rebar3 doesn't fetch and build the rebar3 plugins of Livebook's
+  # Erlang dependencies, see docker/popbook.Dockerfile. aws_credentials' plugin
+  # doesn't build on OTP 29, which then fails aws_credentials' build.
+  REBAR_OFFLINE: 1
+
+jobs:
+  wasm:
+    name: Build OTP
+    uses: ./.github/workflows/_build_otp.yml
+    with:
+      core: false
+      crypto: true
+
+  elixir:
+    name: Elixir tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: examples/livebook
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-workspace
+        with:
+          elixir: "true"
+
+      - uses: ./.github/actions/setup-mix-cache
+        with:
+          working-directory: examples/livebook
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      - name: Check formatting
+        run: |
+          mix format --check-formatted
+          cd notebook_vm && mix format --check-formatted
+
+      - name: Run tests
+        run: mix test
+
+  e2e:
+    name: E2E
+    needs: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-workspace
+        with:
+          wasm: crypto
+          elixir: "true"
+          node: "true"
+          build-popcorn-js: "true"
+
+      # `mix cook` builds in dev, and cooks notebook_vm/, a project of its own
+      - uses: ./.github/actions/setup-mix-cache
+        with:
+          working-directory: examples/livebook
+          mix-env: dev
+          extra-paths: |
+            examples/livebook/notebook_vm/deps
+            examples/livebook/notebook_vm/_build
+          extra-lockfile: examples/livebook/notebook_vm/mix.lock
+
+      - name: Cook the example
+        working-directory: examples/livebook
+        run: |
+          mix deps.get
+          mix cook
+
+      # The config's web server hosts public/ with serve.exs
+      - name: Run e2e tests
+        working-directory: examples/livebook/test/playwright
+        env:
+          # For the requests to GitHub's API, see the GitHub test
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm test
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: livebook-playwright-report
+          path: |
+            examples/livebook/test/playwright/playwright-report/
+            examples/livebook/test/playwright/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

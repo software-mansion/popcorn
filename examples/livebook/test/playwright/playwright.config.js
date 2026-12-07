@@ -17,6 +17,9 @@ export default defineConfig({
   use: {
     baseURL: url,
     browserName: "chromium",
+    // CI sets PW_CHANNEL=chrome for the runner's Google Chrome, as Playwright's
+    // Chromium download hangs there
+    channel: process.env.PW_CHANNEL || undefined,
     viewport: { width: 1280, height: 900 },
   },
   webServer: process.env.LIVEBOOK_URL
