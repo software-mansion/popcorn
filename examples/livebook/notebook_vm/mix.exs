@@ -33,14 +33,33 @@ defmodule NotebookVM.MixProject do
     ["popcorn.cook": [&copy_hex/1, "popcorn.cook"]]
   end
 
-  # Hex is a Mix archive rather than a dependency. Popcorn packages the build's
-  # applications, so it's copied among them for Mix.install/2 in the VM.
-  defp copy_hex(_args) do
-    ebin =
-      Mix.path_for(:archives) |> Path.join("hex-*/hex-*/ebin") |> Path.wildcard() |> Enum.max()
+  # The VM's Hex. Hex 2.8 requires hex.pm's registry files to come with their
+  # x-hex-freshness header, which jsDelivr's mirror, see NotebookVM.MixInstall,
+  # doesn't pass on, so that Mix.install/2 fails.
+  @hex_version "2.7.0"
 
-    app_dir = Path.join(Mix.Project.build_path(), "lib/hex")
-    File.mkdir_p!(app_dir)
-    File.cp_r!(ebin, Path.join(app_dir, "ebin"))
+  # Hex is a Mix archive rather than a dependency. Popcorn packages the build's
+  # applications, so it's copied among them for Mix.install/2 in the VM, from
+  # an archive of its own, apart from the machine's.
+  defp copy_hex(_args) do
+    archives = Path.join(Mix.Project.build_path(), "hex_archives")
+    ebin = Path.join(archives, "hex-#{@hex_version}/hex-#{@hex_version}/ebin")
+
+    unless File.dir?(ebin) do
+      # Outside of the project, which Mix would load
+      {_, status} =
+        System.cmd("mix", ["local.hex", @hex_version, "--force"],
+          env: [{"MIX_ARCHIVES", archives}],
+          cd: System.tmp_dir!(),
+          into: IO.stream()
+        )
+
+      if status != 0, do: Mix.raise("Installing Hex #{@hex_version} failed")
+    end
+
+    # Without the modules of the Hex that a previous build copied
+    app_ebin = Path.join(Mix.Project.build_path(), "lib/hex/ebin")
+    File.rm_rf!(app_ebin)
+    File.cp_r!(ebin, app_ebin)
   end
 end
