@@ -92,6 +92,12 @@ async function toVm(request) {
     return Response.redirect(new URL(location, request.url), status);
   }
 
+  // A page that Livebook doesn't have, like a mistyped address's, opens its
+  // home page instead of its 404 page
+  if (status === 404 && request.mode === "navigate") {
+    return Response.redirect(new URL(SCOPE, request.url), 302);
+  }
+
   const nullBody = [101, 204, 205, 304].includes(status) || request.method === "HEAD";
   const html = headers.some(([name, value]) => name === "content-type" && value.startsWith("text/html"));
   const body = request.mode === "navigate" && html && typeof respBody === "string" ? addFrameScript(respBody) : respBody;

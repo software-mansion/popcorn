@@ -1003,7 +1003,13 @@
             pageObserver.disconnect();
             giveUpAfter(timeoutsMs.boot, "Its page didn't load");
           });
-          giveUpAfter(30_000, "Its page didn't connect to the VM");
+          // A page without a LiveView, like Livebook's error pages, is ready
+          // once it has loaded
+          if (doc.querySelector("[data-phx-main]")) giveUpAfter(30_000, "Its page didn't connect to the VM");
+          else {
+            clearTimeout(timer);
+            show(ready, "ready");
+          }
           check(doc);
         });
 
