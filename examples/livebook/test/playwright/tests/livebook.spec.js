@@ -226,6 +226,25 @@ test("a link opened in a new tab opens a Livebook of its own", async () => {
   }
 });
 
+// Like a mistyped address. The Service Worker redirects Livebook's 404s.
+test("a path that Livebook doesn't have opens its home page", async () => {
+  const opened = await context.newPage();
+  watch(opened, "[opened tab] ");
+  try {
+    await opened.goto("/no-such-page");
+    await expect(
+      opened.frameLocator("#livebook").locator(".phx-connected").first(),
+    ).toBeVisible({ timeout: 180_000 });
+    const livebook = await (await opened.$("#livebook")).contentFrame();
+    expect(new URL(livebook.url()).pathname).toBe(`${tabPath(livebook)}/`);
+    await expect(livebook.locator("#starred-notebooks")).toBeVisible();
+    await expect(opened.locator("#status-text")).toHaveText("Running");
+    await expect(opened.locator("#loader")).toHaveCount(0);
+  } finally {
+    await opened.close();
+  }
+});
+
 test("a new notebook opens", async () => {
   await newNotebook().click();
   await expect(

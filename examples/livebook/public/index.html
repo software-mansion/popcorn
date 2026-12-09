@@ -9,7 +9,7 @@
       content="Livebook on Popcorn: Elixir notebooks that evaluate in the browser, with Mix.install, Kino and Req."
     />
     <!-- The link previews of Slack, X and others, whose crawlers don't run the
-         page's scripts. The image is a screenshot of priv/notebooks/charts.livemd,
+         page's scripts. The image is a screenshot of priv/notebooks/maps.livemd,
          and its URL must be absolute. -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Popcorn" />
@@ -19,11 +19,11 @@
       content="Livebook on Popcorn: Elixir notebooks that evaluate in the browser, with Mix.install, Kino and Req."
     />
     <meta property="og:image" content="https://popbook.swmansion.com/preview.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
+    <meta property="og:image:width" content="2400" />
+    <meta property="og:image:height" content="1256" />
     <meta
       property="og:image:alt"
-      content="A notebook's Elixir code and the bubble chart it plots of countries' fertility and life expectancy"
+      content="A Livebook notebook, Maps with MapLibre, with Elixir code and the map of Europe it shows"
     />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -1003,7 +1003,13 @@
             pageObserver.disconnect();
             giveUpAfter(timeoutsMs.boot, "Its page didn't load");
           });
-          giveUpAfter(30_000, "Its page didn't connect to the VM");
+          // A page without a LiveView, like Livebook's error pages, is ready
+          // once it has loaded
+          if (doc.querySelector("[data-phx-main]")) giveUpAfter(30_000, "Its page didn't connect to the VM");
+          else {
+            clearTimeout(timer);
+            show(ready, "ready");
+          }
           check(doc);
         });
 
