@@ -60,6 +60,7 @@ defmodule NotebookVM.MixProject do
     # Without the modules of the Hex that a previous build copied
     app_ebin = Path.join(Mix.Project.build_path(), "lib/hex/ebin")
     File.rm_rf!(app_ebin)
+    File.mkdir_p!(Path.dirname(app_ebin))
     File.cp_r!(ebin, app_ebin)
   end
 end
