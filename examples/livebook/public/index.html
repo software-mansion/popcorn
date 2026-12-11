@@ -733,7 +733,14 @@
           else socket.onmessage?.({ data: socket.binaryFrame(toBytes(event.binary)) });
         },
       }).catch((error) => {
-        status(`Its VM didn't boot: ${error?.message ?? error}`, "error");
+        const injected = error?.t === "vm:exited" && String(error.data?.data).includes("importScripts");
+        status(
+          injected
+            ? `Its VM didn't boot: something in this browser, likely an extension, changes how the page starts workers.
+              Try a private window, where extensions are usually off, or another browser.`
+            : `Its VM didn't boot: ${error?.message ?? error}`,
+          "error",
+        );
         reportBootFailure("livebook", error);
         throw error;
       });

@@ -170,9 +170,12 @@ test("a browser that lacks WebAssembly is reported as unsupported", async () => 
 
 // A VM that fails to boot, with the error's message: the VM exits, as an
 // application that fails to start does, here kernel with an invalid setting,
-// or the browser fails to download the VM's WebAssembly module
-for (const [tag, fail, error] of [
+// the VM's worker fails, as an extension that runs its code in workers first
+// makes it, see livebook.spec.js, or the browser fails to download the VM's
+// WebAssembly module
+for (const [name, tag, fail, error] of [
   [
+    "its app fails to start",
     "vm:exited",
     (page) =>
       page.route(
@@ -197,19 +200,35 @@ for (const [tag, fail, error] of [
     "Kernel pid terminated (application_controller)",
   ],
   [
+    "something changes how the page starts workers",
+    "vm:exited",
+    (page) =>
+      page.addInitScript(() => {
+        const Original = Worker;
+        window.Worker = function (url, options) {
+          const script = `importScripts(${JSON.stringify(new URL(url, location.href).href)});`;
+          const blob = new Blob([script], { type: "text/javascript" });
+          return new Original(URL.createObjectURL(blob), options);
+        };
+      }),
+    "Failed to execute 'importScripts' on 'WorkerGlobalScope'",
+  ],
+  [
+    "its WebAssembly module doesn't download",
     "worker:load",
     (page) => page.route("**/out/otp/vm/*.wasm", (route) => route.abort()),
     "Failed to fetch",
   ],
 ]) {
-  test(`a VM that doesn't boot is reported with its error's message: ${tag}`, async () => {
+  test(`a VM that doesn't boot is reported with its error's message, as ${name}`, async () => {
     const failing = await context.newPage();
     await fail(failing);
+    const message = `Livebook's VM didn't boot: ${tag}`;
+    const before = reports(message).length;
     try {
       await failing.goto("/");
-      const message = `Livebook's VM didn't boot: ${tag}`;
-      await expect.poll(() => reports(message).length).toBe(1);
-      const [report] = reports(message);
+      await expect.poll(() => reports(message).length).toBe(before + 1);
+      const report = reports(message).at(-1);
       expect(report.level).toBe("error");
       expect(report.contexts.boot.message).toContain(error);
       expect(report.tags.boot_error).toBe(report.contexts.boot.message);
@@ -219,6 +238,31 @@ for (const [tag, fail, error] of [
   });
 }
 
+// Like an extension's script in the page, which none of the page's code runs
+// from blob: URLs as
+test("errors of code from blob: URLs are tagged as injected", async () => {
+  await page.evaluate(() => {
+    const script = document.createElement("script");
+    const code = 'throw new Error("thrown by injected code")';
+    script.src = URL.createObjectURL(
+      new Blob([code], { type: "text/javascript" }),
+    );
+    document.head.append(script);
+  });
+  const thrown = () =>
+    events.filter(
+      (event) =>
+        event.exception?.values?.[0]?.value === "thrown by injected code",
+    );
+  await expect.poll(() => thrown().length).toBe(1);
+  expect(thrown()[0].tags.source).toBe("injected");
+  // The page's own reports aren't
+  const [crash] = reports("A WebSocket's handler crashed in Livebook's VM");
+  expect(crash.tags.source).toBeUndefined();
+});
+
+// Besides injected code's, like an extension's whose worker fails before the
+// VM's boot failure is reported, if Sentry's SDK has loaded by then
 test("nothing else is reported as an error", async () => {
   const expected = [
     "A WebSocket's socket process was gone without closing it",
@@ -228,6 +272,7 @@ test("nothing else is reported as an error", async () => {
   ];
   const errors = events
     .filter((event) => ["error", "fatal"].includes(event.level))
+    .filter((event) => event.tags?.source !== "injected")
     .map((event) => event.message ?? event.exception?.values?.[0]?.value);
   expect(errors.filter((error) => !expected.includes(error))).toEqual([]);
 });

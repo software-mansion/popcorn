@@ -59,6 +59,13 @@ function scrub(event, hint) {
   if (frames.some(({ filename }) => VM_WORKERS.test(filename ?? ""))) return null;
   // The calls to a VM that has exited, which reportVmCrash reports
   if (hint?.originalException?.t === "vm:exited") return null;
+  // The errors of code that something in the browser, like an extension, runs
+  // in the page or its workers, from blob: URLs, which none of the page's code
+  // runs from
+  const files = frames.flatMap(({ filename }) => (filename ? [filename] : []));
+  if (files.length > 0 && files.every((file) => file.startsWith("blob:"))) {
+    event.tags = { ...event.tags, source: "injected" };
+  }
   for (const frame of frames) if (frame.filename) frame.filename = withoutQuery(frame.filename);
   if (event.request) {
     if (event.request.url) event.request.url = withoutQuery(event.request.url);

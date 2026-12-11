@@ -726,7 +726,9 @@ test("livebook.dev recognizes the example as a Livebook", async () => {
 // that the example serves
 test("link previews show the example's screenshot", async () => {
   const meta = (key) =>
-    page.locator(`meta[property="${key}"], meta[name="${key}"]`).getAttribute("content");
+    page
+      .locator(`meta[property="${key}"], meta[name="${key}"]`)
+      .getAttribute("content");
   expect(await meta("twitter:card")).toBe("summary_large_image");
   // Absolute, as the crawlers need, or new URL() throws
   const image = new URL(await meta("og:image"));
@@ -967,3 +969,33 @@ for (const [api, remove, hints] of [
     }
   });
 }
+
+// Like an extension that runs its code in the page's workers first, from a
+// blob: URL, then their scripts with importScripts(), which module workers,
+// like the VMs', don't allow
+test("the card shows that something changes how the page starts workers", async () => {
+  const wrapped = await context.newPage();
+  watch(wrapped, "[wrapped tab] ");
+  await wrapped.addInitScript(() => {
+    const Original = Worker;
+    window.Worker = function (url, options) {
+      const script = `importScripts(${JSON.stringify(new URL(url, location.href).href)});`;
+      const blob = new Blob([script], { type: "text/javascript" });
+      return new Original(URL.createObjectURL(blob), options);
+    };
+  });
+  try {
+    await wrapped.goto("/");
+    await expect(wrapped.locator("#status")).toHaveAttribute(
+      "data-state",
+      "error",
+    );
+    await expect(wrapped.locator("#status-text")).toHaveText(
+      "Its VM didn't boot: something in this browser, likely an extension, changes how the page starts workers. " +
+        "Try a private window, where extensions are usually off, or another browser.",
+    );
+    await expect(wrapped.locator("#card")).toBeVisible();
+  } finally {
+    await wrapped.close();
+  }
+});
