@@ -431,45 +431,24 @@ async function loadAssets(
     }
   }
 
+  // The files that don't download fail with asset:load errors
   const loadTarballs = Promise.all(
-    Object.values(manifest.bundles).map(
-      async (entry): Promise<Result<Uint8Array>> => {
-        const tarUrl = resolveAssetsPath(assetsRoot, entry.tar);
-        try {
-          const data = await assets.binary({
-            url: tarUrl,
-            sha256: entry.sha256,
-          });
-          return { ok: true, data };
-        } catch {
-          // Preserve the asset error for network and body failures.
-        }
-
-        return {
-          ok: false,
-          error: err("asset:load", { kind: "tarball", url: tarUrl }),
-        };
-      },
+    Object.values(manifest.bundles).map((entry) =>
+      assets.binary({
+        url: resolveAssetsPath(assetsRoot, entry.tar),
+        sha256: entry.sha256,
+      }),
     ),
   );
 
   // Pthread scripts must load from the VM worker's origin.
   const wasmUrl = resolveAssetsPath(vmAssetsRoot, manifest.vm.wasm);
   const scriptUrl = resolveAssetsPath(vmAssetsRoot, manifest.vm.script);
-  const [loadedTarballs, wasm, createModule] = await Promise.all([
+  const [tarballs, wasm, createModule] = await Promise.all([
     loadTarballs,
     assets.wasm(wasmUrl, manifest.vm.sha256),
     loadModule(scriptUrl),
   ]);
-
-  const tarballs: Uint8Array[] = [];
-  for (const tarball of loadedTarballs) {
-    if (!tarball.ok) {
-      return { ok: false, error: tarball.error };
-    }
-
-    tarballs.push(tarball.data);
-  }
 
   return {
     ok: true,
@@ -479,10 +458,17 @@ async function loadAssets(
   };
 }
 
-async function loadModule(url: string): Promise<CreateModuleFn<EmscriptenModule>> {
-  const module: { default: CreateModuleFn<EmscriptenModule> } =
-    await import(/* @vite-ignore */ url);
-  return module.default;
+async function loadModule(
+  url: string,
+): Promise<CreateModuleFn<EmscriptenModule>> {
+  try {
+    const module: { default: CreateModuleFn<EmscriptenModule> } = await import(
+      /* @vite-ignore */ url
+    );
+    return module.default;
+  } catch (error) {
+    throw err("asset:load", { kind: "script", url, reason: String(error) });
+  }
 }
 
 function initFs({ module, fsData }: InitFsArgs): void {

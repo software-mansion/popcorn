@@ -477,6 +477,7 @@
       import {
         reportBoot,
         reportBootFailure,
+        reportBootRetry,
         reportRuntimeGone,
         reportSocketCrash,
         reportSocketGone,
@@ -711,7 +712,8 @@
 
       const t0 = performance.now();
       let booted = false;
-      const popcorn = await Popcorn.init({
+      let retried = false;
+      const options = {
         distribution: relay,
         timeoutsMs,
         // Livebook's URLs are under the tab's path, see LivebookWasm.Application
@@ -732,20 +734,34 @@
           if ("text" in event) socket.onmessage?.({ data: event.text });
           else socket.onmessage?.({ data: socket.binaryFrame(toBytes(event.binary)) });
         },
-      }).catch((error) => {
-        const injected = error?.t === "vm:exited" && String(error.data?.data).includes("importScripts");
-        status(
-          injected
-            ? `Its VM didn't boot: something in this browser, likely an extension, changes how the page starts workers.
-              Try a private window, where extensions are usually off, or another browser.`
-            : `Its VM didn't boot: ${error?.message ?? error}`,
-          "error",
-        );
-        reportBootFailure("livebook", error);
-        throw error;
-      });
+      };
+      const popcorn = await Popcorn.init(options)
+        // Its files that don't load, usually as the connection drops, load once
+        // more, with a VM of their own
+        .catch((error) => {
+          if (error?.t !== "asset:load" || error.data.kind === "manifest-entry") throw error;
+          retried = true;
+          console.warn(`[shell] Livebook's VM's files didn't load, so they load again: ${error.message}`);
+          reportBootRetry("livebook", error);
+          status("Loading VM again…");
+          return Popcorn.init(options);
+        })
+        .catch((error) => {
+          const injected = error?.t === "vm:exited" && String(error.data?.data).includes("importScripts");
+          status(
+            injected
+              ? `Its VM didn't boot: something in this browser, likely an extension, changes how the page starts workers.
+                Try a private window, where extensions are usually off, or another browser.`
+              : `Its VM didn't boot: ${error?.message ?? error}`,
+            "error",
+          );
+          reportBootFailure("livebook", error, { retried });
+          // Nothing else can run. Thrown, the error would reach Sentry again.
+          console.error(error);
+          return new Promise(() => {});
+        });
       booted = true;
-      reportBoot("livebook", performance.now() - t0);
+      reportBoot("livebook", performance.now() - t0, { retried });
       status("Starting…", "loading", performance.now() - t0);
 
       // Binary frames that are valid UTF-8 arrive as strings

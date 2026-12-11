@@ -78,13 +78,14 @@ function withoutQuery(url) {
   return url.replace(/[?#].*/, "");
 }
 
-// A VM's boot, against which to count its failures, with how long it took
-export function reportBoot(vm, ms) {
+// A VM's boot, against which to count its failures, with how long it took,
+// and whether its files loaded only the second time, see reportBootRetry
+export function reportBoot(vm, ms, { retried = false } = {}) {
   report((Sentry) =>
     Sentry.captureMessage(`${NAMES[vm]} booted`, {
       level: "info",
-      tags: { vm },
-      contexts: { boot: { ms: Math.round(ms) } },
+      tags: { vm, ...(retried && { retried: "yes" }) },
+      contexts: { boot: { ms: Math.round(ms), retried } },
     }),
   );
 }
@@ -111,13 +112,13 @@ export function reportVmCrash(vm, { kind, data }) {
   );
 }
 
-// A VM's failure to boot, a PopcornError from Popcorn.init, by its tag. It's
+// A PopcornError from Popcorn.init, by its tag, with its details and tags. It's
 // before the VM runs any notebook's code, so its message, whole unlike a
 // crash's, can't hold any data of the notebooks: it's the VM's, like "Cannot
 // allocate … bytes of memory (of type "heap")", or the browser's, like
-// "WebAssembly is not defined". It's a tag too, for Sentry's breakdown of an
-// issue's events.
-export function reportBootFailure(vm, error) {
+// "WebAssembly is not defined" or "Failed to load wasm: '…': Load failed".
+// It's a tag too, for Sentry's breakdown of an issue's events.
+function bootError(error) {
   const tag = error?.t ?? error?.name ?? "unknown";
   const message = (text) => (text === undefined ? undefined : String(text).trim().slice(0, 200));
   let details = {};
@@ -125,11 +126,33 @@ export function reportBootFailure(vm, error) {
   else if (tag === "vm:exited") {
     const { reason, data } = error.data;
     details = reason === "exit" ? { reason, status: data } : { reason, message: message(data) };
-  } else details = { message: message(error?.message ?? error) };
+  } else if (tag === "asset:load") details = { ...error.data, message: message(error.message) };
+  else details = { message: message(error?.message ?? error) };
+  return { tag, details, tags: { boot: tag, ...(details.message && { boot_error: details.message }) } };
+}
+
+// A VM's failure to boot, also after its files loaded once more, see
+// reportBootRetry
+export function reportBootFailure(vm, error, { retried = false } = {}) {
+  const { tag, details, tags } = bootError(error);
   report((Sentry) =>
     Sentry.captureMessage(`${NAMES[vm]} didn't boot: ${tag}`, {
       level: "error",
-      tags: { vm, boot: tag, ...(details.message && { boot_error: details.message }) },
+      tags: { vm, ...tags, ...(retried && { retried: "yes" }) },
+      contexts: { boot: { ...details, retried } },
+    }),
+  );
+}
+
+// A VM's files that didn't load, usually as the connection dropped, which then
+// load once more. The boot or the failure to boot that follows is tagged as
+// retried, so that Sentry counts how often that helps.
+export function reportBootRetry(vm, error) {
+  const { details, tags } = bootError(error);
+  report((Sentry) =>
+    Sentry.captureMessage(`${NAMES[vm]}'s files didn't load, retrying`, {
+      level: "warning",
+      tags: { vm, ...tags },
       contexts: { boot: details },
     }),
   );

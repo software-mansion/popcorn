@@ -168,12 +168,16 @@ test("a browser that lacks WebAssembly is reported as unsupported", async () => 
   }
 });
 
+const retries = () =>
+  reports("Livebook's VM's files didn't load, retrying");
+
 // A VM that fails to boot, with the error's message: the VM exits, as an
 // application that fails to start does, here kernel with an invalid setting,
 // the VM's worker fails, as an extension that runs its code in workers first
 // makes it, see livebook.spec.js, or the browser fails to download the VM's
-// WebAssembly module
-for (const [name, tag, fail, error] of [
+// WebAssembly module, also once more. It's reported once, rather than also
+// as an uncaught error.
+for (const [name, tag, fail, error, retried] of [
   [
     "its app fails to start",
     "vm:exited",
@@ -198,6 +202,7 @@ for (const [name, tag, fail, error] of [
         },
       ),
     "Kernel pid terminated (application_controller)",
+    false,
   ],
   [
     "something changes how the page starts workers",
@@ -212,31 +217,64 @@ for (const [name, tag, fail, error] of [
         };
       }),
     "Failed to execute 'importScripts' on 'WorkerGlobalScope'",
+    false,
   ],
   [
     "its WebAssembly module doesn't download",
-    "worker:load",
+    "asset:load",
     (page) => page.route("**/out/otp/vm/*.wasm", (route) => route.abort()),
-    "Failed to fetch",
+    "Failed to load wasm",
+    true,
   ],
 ]) {
   test(`a VM that doesn't boot is reported with its error's message, as ${name}`, async () => {
     const failing = await context.newPage();
+    const errors = [];
+    failing.on("pageerror", (error) => errors.push(error.message));
     await fail(failing);
     const message = `Livebook's VM didn't boot: ${tag}`;
-    const before = reports(message).length;
+    const before = { failures: reports(message).length, retries: retries().length };
     try {
       await failing.goto("/");
-      await expect.poll(() => reports(message).length).toBe(before + 1);
+      await expect.poll(() => reports(message).length).toBe(before.failures + 1);
       const report = reports(message).at(-1);
       expect(report.level).toBe("error");
       expect(report.contexts.boot.message).toContain(error);
       expect(report.tags.boot_error).toBe(report.contexts.boot.message);
+      expect(report.tags.retried).toBe(retried ? "yes" : undefined);
+      expect(retries()).toHaveLength(before.retries + (retried ? 1 : 0));
+      expect(errors).toEqual([]);
     } finally {
       await failing.close();
     }
   });
 }
+
+// As when the connection drops for a moment
+test("a VM whose files download only the second time boots, reported as retried", async () => {
+  const flaky = await context.newPage();
+  let failed = false;
+  await flaky.route("**/out/otp/vm/*.wasm", (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    return route.abort();
+  });
+  const booted = () => reports("Livebook's VM booted");
+  const before = { boots: booted().length, retries: retries().length };
+  try {
+    await flaky.goto("/");
+    await expect(flaky.locator("#status-text")).toHaveText("Running");
+    await expect.poll(() => booted().length).toBe(before.boots + 1);
+    expect(booted().at(-1).tags.retried).toBe("yes");
+    expect(retries()).toHaveLength(before.retries + 1);
+    const [retry] = retries().slice(-1);
+    expect(retry.level).toBe("warning");
+    expect(retry.tags.boot).toBe("asset:load");
+    expect(retry.contexts.boot).toMatchObject({ kind: "wasm" });
+  } finally {
+    await flaky.close();
+  }
+});
 
 // Like an extension's script in the page, which none of the page's code runs
 // from blob: URLs as
@@ -268,7 +306,7 @@ test("nothing else is reported as an error", async () => {
     "A WebSocket's socket process was gone without closing it",
     "A WebSocket's handler crashed in Livebook's VM",
     "Livebook's VM didn't boot: vm:exited",
-    "Livebook's VM didn't boot: worker:load",
+    "Livebook's VM didn't boot: asset:load",
   ];
   const errors = events
     .filter((event) => ["error", "fatal"].includes(event.level))
