@@ -82,12 +82,19 @@ export function reportBoot(vm, ms) {
   );
 }
 
+// What a VM's exit says, by its kind: an abort's message, or the start of an
+// error's, the VM's, whose details can hold its processes' data
+function exitMessage(kind, data) {
+  if (kind === "abort") return data;
+  if (kind === "error") return String(data).split("(")[0].trim().slice(0, 100);
+  return undefined;
+}
+
 // A VM's exit after it booted, from Popcorn's onError, unless it's a normal one
 export function reportVmCrash(vm, { kind, data }) {
   if (kind === "exit" && data === 0) return;
   const what = { abort: "aborted", error: "exited with an error", exit: `exited with status ${data}` }[kind];
-  // An error's message is the VM's, whose details can hold its processes' data
-  const reason = kind === "abort" ? data : kind === "error" ? data.split("(")[0].trim().slice(0, 100) : undefined;
+  const reason = exitMessage(kind, data);
   report((Sentry) =>
     Sentry.captureMessage(`${NAMES[vm]} ${what}`, {
       level: "fatal",
@@ -97,14 +104,25 @@ export function reportVmCrash(vm, { kind, data }) {
   );
 }
 
-// A VM's failure to boot, a PopcornError from Popcorn.init, by its tag
+// A VM's failure to boot, a PopcornError from Popcorn.init, by its tag. It's
+// before the VM runs any notebook's code, so its message, whole unlike a
+// crash's, can't hold any data of the notebooks: it's the VM's, like "Cannot
+// allocate … bytes of memory (of type "heap")", or the browser's, like
+// "WebAssembly is not defined". It's a tag too, for Sentry's breakdown of an
+// issue's events.
 export function reportBootFailure(vm, error) {
   const tag = error?.t ?? error?.name ?? "unknown";
-  const details = tag === "timeout" ? error.data : tag === "vm:exited" ? { reason: error.data.reason } : {};
+  const message = (text) => (text === undefined ? undefined : String(text).trim().slice(0, 200));
+  let details = {};
+  if (tag === "timeout") details = error.data;
+  else if (tag === "vm:exited") {
+    const { reason, data } = error.data;
+    details = reason === "exit" ? { reason, status: data } : { reason, message: message(data) };
+  } else details = { message: message(error?.message ?? error) };
   report((Sentry) =>
     Sentry.captureMessage(`${NAMES[vm]} didn't boot: ${tag}`, {
       level: "error",
-      tags: { vm, boot: tag },
+      tags: { vm, boot: tag, ...(details.message && { boot_error: details.message }) },
       contexts: { boot: details },
     }),
   );
@@ -149,7 +167,8 @@ export function reportSocketCrash(socket) {
 }
 
 // A browser that lacks APIs that the demo needs, like Service Workers in apps'
-// built-in browsers or in Apple's Lockdown Mode, so that the demo doesn't start
+// built-in browsers or in Apple's Lockdown Mode, or WebAssembly with
+// JavaScript optimization turned off, so that the demo doesn't start
 export function reportUnsupported(missing) {
   report((Sentry) =>
     Sentry.captureMessage(`Unsupported browser: no ${missing.join(" or ")}`, {

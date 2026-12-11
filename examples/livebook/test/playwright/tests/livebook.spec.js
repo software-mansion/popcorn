@@ -914,37 +914,56 @@ for (const [frame, request, reloads] of [
   });
 }
 
-// Apps' built-in browsers, like WebKit's views in iOS apps, and Apple's Lockdown
-// Mode have no Service Workers, which the demo can't do without, so the card
-// says so rather than loading forever
-test("the card shows that the browser lacks Service Workers", async () => {
-  const unsupported = await context.newPage();
-  watch(unsupported, "[unsupported tab] ");
-  const errors = [];
-  unsupported.on("pageerror", (error) => errors.push(error.message));
-  await unsupported.addInitScript(() => {
-    Object.defineProperty(Navigator.prototype, "serviceWorker", {
-      get: () => undefined,
-    });
+// The APIs that the demo can't do without, so the card says so rather than
+// loading forever or failing to boot. Apps' built-in browsers, like WebKit's
+// views in iOS apps, and Apple's Lockdown Mode have no Service Workers, and
+// Chrome has no WebAssembly with JavaScript optimization turned off.
+for (const [api, remove, hints] of [
+  [
+    "Service Workers",
+    () =>
+      Object.defineProperty(Navigator.prototype, "serviceWorker", {
+        get: () => undefined,
+      }),
+    [
+      "If you're in an app's built-in browser, open the page in a browser app instead.",
+      "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+    ],
+  ],
+  [
+    "WebAssembly",
+    () => delete globalThis.WebAssembly,
+    [
+      "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+      "If JavaScript optimization is turned off in your browser's settings or by your organization, allow it for this site.",
+    ],
+  ],
+]) {
+  test(`the card shows that the browser lacks ${api}`, async () => {
+    const unsupported = await context.newPage();
+    watch(unsupported, "[unsupported tab] ");
+    const errors = [];
+    unsupported.on("pageerror", (error) => errors.push(error.message));
+    await unsupported.addInitScript(remove);
+    try {
+      await unsupported.goto("/");
+      await expect(unsupported.locator("#status")).toHaveAttribute(
+        "data-state",
+        "error",
+      );
+      await expect(unsupported.locator("#status-text")).toHaveText(
+        [`This browser lacks APIs that the demo needs: ${api}.`, ...hints].join(
+          " ",
+        ),
+      );
+      await expect(unsupported.locator("#card")).toBeVisible();
+      await expect(unsupported.locator("#loader")).toHaveAttribute(
+        "data-state",
+        "error",
+      );
+      expect(errors).toEqual([]);
+    } finally {
+      await unsupported.close();
+    }
   });
-  try {
-    await unsupported.goto("/");
-    await expect(unsupported.locator("#status")).toHaveAttribute(
-      "data-state",
-      "error",
-    );
-    await expect(unsupported.locator("#status-text")).toHaveText(
-      "This browser lacks APIs that the demo needs: Service Workers. " +
-        "If you're in an app's built-in browser, open the page in a browser app instead. " +
-        "If you use Apple's Lockdown Mode, consider excluding this site from it.",
-    );
-    await expect(unsupported.locator("#card")).toBeVisible();
-    await expect(unsupported.locator("#loader")).toHaveAttribute(
-      "data-state",
-      "error",
-    );
-    expect(errors).toEqual([]);
-  } finally {
-    await unsupported.close();
-  }
-});
+}

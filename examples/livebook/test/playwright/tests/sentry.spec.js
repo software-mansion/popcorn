@@ -152,10 +152,79 @@ test("a socket handler that crashes is reported", async () => {
   expect(report.contexts.socket.code).toBe(1011);
 });
 
+// As with JavaScript optimization turned off, see livebook.spec.js
+test("a browser that lacks WebAssembly is reported as unsupported", async () => {
+  const unsupported = await context.newPage();
+  await unsupported.addInitScript(() => delete globalThis.WebAssembly);
+  try {
+    await unsupported.goto("/");
+    const message = "Unsupported browser: no WebAssembly";
+    await expect.poll(() => reports(message).length).toBe(1);
+    const [report] = reports(message);
+    expect(report.level).toBe("warning");
+    expect(report.tags.unsupported).toBe("WebAssembly");
+  } finally {
+    await unsupported.close();
+  }
+});
+
+// A VM that fails to boot, with the error's message: the VM exits, as an
+// application that fails to start does, here kernel with an invalid setting,
+// or the browser fails to download the VM's WebAssembly module
+for (const [tag, fail, error] of [
+  [
+    "vm:exited",
+    (page) =>
+      page.route(
+        (url) => url.pathname === "/",
+        async (route) => {
+          const response = await route.fetch();
+          const page = await response.text();
+          const args = `extraArgs: ["-livebook_wasm_base_path", base]`;
+          expect(page).toContain(args);
+          const body = page
+            .replace(
+              'name="sentry-dsn" content=""',
+              `name="sentry-dsn" content="${DSN}"`,
+            )
+            .replace(
+              args,
+              args.replace("]", `, "-kernel", "logger_level", "bogus"]`),
+            );
+          await route.fulfill({ response, body });
+        },
+      ),
+    "Kernel pid terminated (application_controller)",
+  ],
+  [
+    "worker:load",
+    (page) => page.route("**/out/otp/vm/*.wasm", (route) => route.abort()),
+    "Failed to fetch",
+  ],
+]) {
+  test(`a VM that doesn't boot is reported with its error's message: ${tag}`, async () => {
+    const failing = await context.newPage();
+    await fail(failing);
+    try {
+      await failing.goto("/");
+      const message = `Livebook's VM didn't boot: ${tag}`;
+      await expect.poll(() => reports(message).length).toBe(1);
+      const [report] = reports(message);
+      expect(report.level).toBe("error");
+      expect(report.contexts.boot.message).toContain(error);
+      expect(report.tags.boot_error).toBe(report.contexts.boot.message);
+    } finally {
+      await failing.close();
+    }
+  });
+}
+
 test("nothing else is reported as an error", async () => {
   const expected = [
     "A WebSocket's socket process was gone without closing it",
     "A WebSocket's handler crashed in Livebook's VM",
+    "Livebook's VM didn't boot: vm:exited",
+    "Livebook's VM didn't boot: worker:load",
   ];
   const errors = events
     .filter((event) => ["error", "fatal"].includes(event.level))

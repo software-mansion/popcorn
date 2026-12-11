@@ -535,18 +535,27 @@
       });
       document.addEventListener("keydown", hideOnEscape);
 
-      // The browser's APIs that the demo can't do without. Apps' built-in
-      // browsers, like WebKit's views in iOS apps, have no Service Workers,
-      // and Apple's Lockdown Mode turns off Service Workers and Web Locks.
       const missing = [
         ["Service Workers", navigator.serviceWorker],
         ["Web Locks", navigator.locks],
+        ["WebAssembly", globalThis.WebAssembly],
+        ["SharedArrayBuffer", globalThis.SharedArrayBuffer],
       ].flatMap(([name, api]) => (api ? [] : [name]));
       if (missing.length > 0) {
+        const lacks = (...names) => names.some((name) => missing.includes(name));
+        const hints = [
+          lacks("Service Workers", "Web Locks", "SharedArrayBuffer") &&
+            "If you're in an app's built-in browser, open the page in a browser app instead.",
+          lacks("Service Workers", "Web Locks", "WebAssembly") &&
+            "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+          lacks("WebAssembly") &&
+            "If JavaScript optimization is turned off in your browser's settings or by your organization, allow it for this site.",
+        ].filter(Boolean);
         status(
-          `This browser lacks APIs that the demo needs: ${missing.join(" and ")}.
-          If you're in an app's built-in browser, open the page in a browser app instead.
-          If you use Apple's Lockdown Mode, consider excluding this site from it.`,
+          [
+            `This browser lacks APIs that the demo needs: ${new Intl.ListFormat("en").format(missing)}.`,
+            ...hints,
+          ].join("\n"),
           "error",
         );
         reportUnsupported(missing);
