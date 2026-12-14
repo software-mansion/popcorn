@@ -79,23 +79,66 @@ defmodule LivebookWasm.MixProject do
     File.write!(tar <> ".gz", :zlib.gzip(File.read!(tar)))
   end
 
-  # The browser loads Livebook's static files from the network, not the VM
+  # The browser loads Livebook's static files from the network, not the VM.
+  #
+  # Livebook's assets go in a directory named by their hash, like
+  # public/assets/<hash>/app.js, where its pages find them through
+  # priv/cache_manifest.json, see config/config.exs. Hosts like Cloudflare
+  # have browsers keep .js and .css files for months, whatever the server
+  # says, so another Livebook's page would load the earlier one's scripts.
+  # Their scripts and stylesheets refer to each other by relative paths, like
+  # ./mermaid.core.js, so they move together.
   defp copy_livebook_static(_args) do
     static = "deps/livebook/priv/static"
+    assets = Path.join("assets", dir_hash(Path.join(static, "assets")))
+    dirs = [{"assets", assets} | for(dir <- ~w(images favicons iframe), do: {dir, dir})]
 
-    for dir <- ~w(assets images favicons iframe) do
-      File.cp_r!(Path.join(static, dir), Path.join("public", dir))
+    # Without the earlier Livebook's assets
+    File.rm_rf!("public/assets")
+
+    for {dir, target} <- dirs do
+      target = Path.join("public", target)
+      File.mkdir_p!(Path.dirname(target))
+      File.cp_r!(Path.join(static, dir), target)
     end
 
     # Livebook has many of its files only gzipped, for Plug.Static's `gzip`.
     # Static hosts serve files that are there as they are, see
     # docker/popbook.nginx.conf.
-    for dir <- ~w(assets images favicons iframe),
+    for {dir, target} <- dirs,
         gzipped <- Path.wildcard(Path.join([static, dir, "**/*.gz"])),
         file = Path.rootname(gzipped),
         not File.exists?(file) do
-      target = Path.join("public", Path.relative_to(file, static))
-      File.write!(target, gzipped |> File.read!() |> :zlib.gunzip())
+      path = Path.join(["public", target, Path.relative_to(file, Path.join(static, dir))])
+      File.write!(path, gzipped |> File.read!() |> :zlib.gunzip())
     end
+
+    # The manifest of `mix phx.digest`, without the digests, which Phoenix
+    # needs only for Subresource Integrity
+    latest =
+      for path <- Path.wildcard(Path.join(["public", assets, "**"])),
+          File.regular?(path),
+          Path.extname(path) not in ~w(.gz .br),
+          file = Path.relative_to(path, Path.join("public", assets)),
+          into: %{},
+          do: {"assets/#{file}", "#{assets}/#{file}"}
+
+    manifest = %{"version" => 1, "latest" => latest, "digests" => %{}}
+    File.write!("priv/cache_manifest.json", JSON.encode!(manifest))
+  end
+
+  # The hash of a directory's files, with their paths, for its URL
+  defp dir_hash(dir) do
+    dir
+    |> Path.join("**")
+    |> Path.wildcard()
+    |> Enum.filter(&File.regular?/1)
+    |> Enum.sort()
+    |> Enum.reduce(:crypto.hash_init(:sha256), fn path, hash ->
+      :crypto.hash_update(hash, [Path.relative_to(path, dir), 0, File.read!(path)])
+    end)
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 16)
   end
 end

@@ -16,6 +16,9 @@ const RELAY = `${SCOPE}popcorn-relay`;
 // Static files load from the network, without the tab's path
 const STATIC = ["/assets/", "/images/", "/favicons/", "/iframe/", "/out/", "/notebook_vm/", "/popcorn-frame.js", "/robots.txt"];
 
+// With the release, which the page registered this worker with, see index.html
+const FRAME_SCRIPT = `/popcorn-frame.js${location.search}`;
+
 // Responses built here must keep the iframe cross-origin isolated, like the shell
 const ISOLATION = {
   "cross-origin-embedder-policy": "require-corp",
@@ -48,7 +51,7 @@ self.addEventListener("fetch", (event) => {
 });
 
 function relayPage() {
-  const html = `<!doctype html><script src="/popcorn-frame.js"></script>`;
+  const html = `<!doctype html><script src="${FRAME_SCRIPT}"></script>`;
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", ...ISOLATION } });
 }
 
@@ -69,7 +72,7 @@ async function findRelay() {
 
 // The script goes first, so that it replaces the page's WebSocket
 function addFrameScript(html) {
-  return html.replace(/<head[^>]*>/i, (head) => `${head}<script src="/popcorn-frame.js"></script>`);
+  return html.replace(/<head[^>]*>/i, (head) => `${head}<script src="${FRAME_SCRIPT}"></script>`);
 }
 
 async function toVm(request) {

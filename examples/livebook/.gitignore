@@ -11,3 +11,5 @@ erl_crash.dump
 /public/images/
 /public/favicons/
 /public/iframe/
+# Where Livebook's pages find its assets, which `mix cook` writes
+/priv/cache_manifest.json

@@ -16,7 +16,9 @@ config :livebook, LivebookWeb.Endpoint,
   live_view: [signing_salt: "livebook"],
   render_errors: [formats: [html: LivebookWeb.ErrorHTML], layout: false],
   secret_key_base: String.duplicate("popcorn-livebook-not-secret-", 3),
-  server: false
+  server: false,
+  # Where `mix cook` put Livebook's assets, see copy_livebook_static/1 in mix.exs
+  cache_static_manifest: {:livebook_wasm, "priv/cache_manifest.json"}
 
 config :livebook,
   agent_name: "default",

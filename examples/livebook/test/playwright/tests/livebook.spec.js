@@ -158,6 +158,67 @@ test("the home page renders and connects", async () => {
   await expect(app.locator(".phx-connected").first()).toBeVisible();
 });
 
+// From a directory named by their hash, so that browsers don't use an earlier
+// Livebook's, see copy_livebook_static/1 in mix.exs
+test("Livebook's page loads its assets by their hash", async () => {
+  const script = app.locator('script[type="module"][src*="app.js"]');
+  const stylesheet = app.locator('link[rel="stylesheet"][href*="app.css"]');
+  expect(await script.getAttribute("src")).toMatch(
+    /\/assets\/[0-9a-f]{16}\/app\.js\?vsn=d$/,
+  );
+  expect(await stylesheet.getAttribute("href")).toMatch(
+    /\/assets\/[0-9a-f]{16}\/app\.css\?vsn=d$/,
+  );
+});
+
+// A release's page, whose release docker/popbook.Dockerfile fills in, loads
+// its scripts with the release in their URLs, also those that they load, so
+// that browsers don't use an earlier release's, see index.html
+test("a release's page loads its scripts with the release in their URLs", async () => {
+  const released = await context.newPage();
+  watch(released, "[released tab] ");
+  await released.route(
+    (url) => url.pathname === "/",
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        'name="sentry-release" content=""',
+        'name="sentry-release" content="1.2.3"',
+      );
+      await route.fulfill({ response, body });
+    },
+  );
+  // Also the workers' requests, which only the context gets
+  const scripts = new Set();
+  const record = (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (search === "?v=1.2.3") scripts.add(pathname);
+  };
+  context.on("request", record);
+  try {
+    await released.goto("/");
+    await expect(released.locator("#status-text")).toHaveText("Running", {
+      timeout: 180_000,
+    });
+    expect([...scripts].sort()).toEqual([
+      "/distribution-worker.js",
+      "/distribution.js",
+      "/popcorn-frame.js",
+      "/sentry.js",
+      "/sw.js",
+    ]);
+    // Its SharedWorker started, besides the other tabs', which have none
+    const warnings = logs.filter(
+      (line) =>
+        line.startsWith("[released tab] ") && line.includes("[distribution]"),
+    );
+    expect(warnings).toEqual([]);
+  } finally {
+    context.off("request", record);
+    await released.close();
+  }
+});
+
 // Popcorn's button toggles its card, which Escape and clicking Livebook's page
 // close too
 test("Popcorn's button opens its card", async () => {
@@ -868,7 +929,7 @@ test("the card's button reloads Livebook's page", async () => {
 // Livebook's pages load scripts from the server, which can stop after
 // Livebook's VM has started. The card's button reloads Livebook's page, which
 // then loads the script, unless the relay frame failed, which has no Livebook's
-// page.
+// page. Its URL can have a release, see index.html.
 for (const [frame, request, reloads] of [
   ["the relay frame", 1, false],
   ["Livebook's page", 2, true],
@@ -877,8 +938,9 @@ for (const [frame, request, reloads] of [
     const failing = await context.newPage();
     watch(failing, "[failing tab] ");
     let requests = 0;
-    await failing.route("**/popcorn-frame.js", (route) =>
-      ++requests === request ? route.abort() : route.continue(),
+    await failing.route(
+      (url) => url.pathname === "/popcorn-frame.js",
+      (route) => (++requests === request ? route.abort() : route.continue()),
     );
     try {
       await failing.goto("/");

@@ -29,7 +29,8 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.png" type="image/png" sizes="49x80" />
     <!-- Sentry's settings, which docker/popbook.Dockerfile fills in. Without a
-         DSN, nothing is reported: see sentry.js. -->
+         DSN, nothing is reported: see sentry.js. The release is also in the
+         URLs of the page's scripts, see below. -->
     <meta name="sentry-dsn" content="" />
     <meta name="sentry-environment" content="" />
     <meta name="sentry-release" content="" />
@@ -467,6 +468,28 @@
       <div class="mark"></div>
       <div class="shadow"></div>
     </div>
+    <script>
+      // The page's scripts have the release in their URLs, like
+      // /sentry.js?v=<release>, as hosts like Cloudflare have browsers keep
+      // .js files for months, whatever the server says: a new page would import
+      // an earlier release's scripts, and fail on the exports that they lack.
+      // The scripts pass it on to the scripts that they load, see
+      // distribution.js and sw.js. Livebook's assets have their hash in their
+      // paths instead, see mix.exs.
+      {
+        const release = document.querySelector('meta[name="sentry-release"]').content;
+        if (release) {
+          const imports = Object.fromEntries(
+            ["/sentry.js", "/distribution.js"].map((path) => [path, `${path}?v=${encodeURIComponent(release)}`]),
+          );
+          const map = Object.assign(document.createElement("script"), {
+            type: "importmap",
+            textContent: JSON.stringify({ imports }),
+          });
+          document.currentScript.after(map);
+        }
+      }
+    </script>
     <script type="module">
       // The shell owns the tab's VMs and outlives the iframe's navigations.
       // Livebook runs in the iframe under a path of its own, /tab/<id>/, whose
@@ -701,8 +724,12 @@
         }
       }
 
+      // With the release, which it passes on to Livebook's pages' script, see
+      // the import map
       async function registerWorker() {
-        const registration = await navigator.serviceWorker.register("/sw.js", { scope: `${base}/` });
+        const release = document.querySelector('meta[name="sentry-release"]').content;
+        const url = release ? `/sw.js?v=${encodeURIComponent(release)}` : "/sw.js";
+        const registration = await navigator.serviceWorker.register(url, { scope: `${base}/` });
         const worker = registration.installing ?? registration.waiting ?? registration.active;
         while (worker.state !== "activated") {
           if (worker.state === "redundant") throw new Error("it failed to install");

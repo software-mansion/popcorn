@@ -12,11 +12,15 @@
 //
 // Without SharedWorker, which some browsers lack, or when its script fails, a
 // tab's VMs connect only to each other.
+//
+// The worker's URL has the release, as this script's has, see index.html, so
+// the tabs of different releases have workers of their own.
 
 export function createTabRelay(tab) {
   let broker = null;
   try {
-    const worker = new SharedWorker("/distribution-worker.js", { name: "livebook-distribution" });
+    const url = `/distribution-worker.js${new URL(import.meta.url).search}`;
+    const worker = new SharedWorker(url, { name: "livebook-distribution" });
     worker.addEventListener("error", () => {
       console.warn("[distribution] The SharedWorker failed, so the tab's VMs connect only to each other");
       broker = null;
