@@ -20,7 +20,11 @@ test.describe("errors", () => {
       { t: "genserver:noproc", data: { target: "missing" } },
       { t: "genserver:exit", data: { reason: "shutdown" } },
       { t: "genserver:unserializable", data: {} },
-      { t: "asset:load", data: { kind: "tarball", url: "/app.tar" } },
+      { t: "asset:load", data: { kind: "manifest", url: "/manifest.json" } },
+      {
+        t: "asset:load",
+        data: { kind: "tarball", url: "/app.tar", reason: "HTTP 404" },
+      },
     ];
 
     for (const serialized of errors) {
@@ -644,36 +648,77 @@ test.describe("boot", () => {
               name: "kernel",
               available: [],
             }
-          : { kind, url: "/asset-errors/kernel.tar" };
+          : { kind, url: "/asset-errors/kernel.tar", reason: "HTTP 404" };
       expect(result).toEqual({ ok: false, error: { t: "asset:load", data } });
       await page.unroute("**/asset-errors/**");
     }
 
-    for (const file of ["wasm", "script"]) {
-      const missingUrl = new URL(`/asset-errors/missing.${file}`, page.url()).href;
-      await page.route(missingUrl, (route) => route.fulfill({ status: 404 }));
-      await page.route("**/asset-errors/manifest.json", (route) =>
-        route.fulfill({
-          json: {
-            apps: manifest.apps,
-            bundles: {},
-            vm: { ...vm, [file]: missingUrl },
+    // The VM's files that don't load are asset:load errors, with the
+    // response's status or the error, whether they don't download or don't
+    // compile
+    for (const kind of ["wasm", "script"] as const) {
+      const url = new URL(`/asset-errors/vm.${kind}`, page.url()).href;
+      const failures: [string, Parameters<Page["route"]>[1], unknown][] = [
+        [
+          "missing",
+          (route) => route.fulfill({ status: 404 }),
+          {
+            t: "asset:load",
+            // import() rejects without the response's status
+            data: {
+              kind,
+              url,
+              reason: kind === "wasm" ? "HTTP 404" : expect.stringMatching(/./),
+            },
           },
-        }),
-      );
-      const asset = await createOtp();
-      const result = await asset.tryBoot({
-        beam: { otpAssetsRoot: "/asset-errors/", crossOriginStorage: false },
-      });
-      expect(result).toEqual({
-        ok: false,
-        error: {
-          t: "worker:load",
-          data: { message: expect.stringContaining(missingUrl) },
-        },
-      });
-      await page.unroute("**/asset-errors/manifest.json");
-      await page.unroute(missingUrl);
+        ],
+        [
+          "network error",
+          (route) => route.abort(),
+          {
+            t: "asset:load",
+            data: { kind, url, reason: expect.stringMatching(/./) },
+          },
+        ],
+        [
+          "invalid",
+          (route) =>
+            route.fulfill({
+              body: "not a VM",
+              contentType:
+                kind === "wasm" ? "application/wasm" : "text/javascript",
+            }),
+          {
+            t: "asset:load",
+            data: {
+              kind,
+              url,
+              reason: expect.stringMatching(
+                kind === "wasm" ? /^CompileError: / : /^SyntaxError: /,
+              ),
+            },
+          },
+        ],
+      ];
+      for (const [failure, respond, error] of failures) {
+        await page.route(url, respond);
+        await page.route("**/asset-errors/manifest.json", (route) =>
+          route.fulfill({
+            json: {
+              apps: manifest.apps,
+              bundles: {},
+              vm: { ...vm, [kind]: url },
+            },
+          }),
+        );
+        const asset = await createOtp();
+        const result = await asset.tryBoot({
+          beam: { otpAssetsRoot: "/asset-errors/", crossOriginStorage: false },
+        });
+        expect(result, `${kind}, ${failure}`).toEqual({ ok: false, error });
+        await page.unroute("**/asset-errors/manifest.json");
+        await page.unroute(url);
+      }
     }
   });
 
@@ -1370,13 +1415,17 @@ assetTest.describe("assets", () => {
     await new Assets().wasm(asset.url, asset.sha256);
     expect(invalid.downloads).toEqual([asset.url]);
 
-    const failure = Error("offline");
     globalThis.fetch = async () => {
-      throw failure;
+      throw Error("offline");
     };
-    await expect(new Assets().wasm(asset.url, asset.sha256)).rejects.toBe(
-      failure,
+    const failure = await new Assets().wasm(asset.url, asset.sha256).then(
+      () => null,
+      (error: PopcornError) => error,
     );
+    expect(failure?.serialize()).toEqual({
+      t: "asset:load",
+      data: { kind: "wasm", url: asset.url, reason: "Error: offline" },
+    });
 
     const extension = createAssetEnvironment("absent", bytes);
     const channel = new MessageChannel();

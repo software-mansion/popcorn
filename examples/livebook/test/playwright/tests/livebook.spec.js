@@ -726,7 +726,9 @@ test("livebook.dev recognizes the example as a Livebook", async () => {
 // that the example serves
 test("link previews show the example's screenshot", async () => {
   const meta = (key) =>
-    page.locator(`meta[property="${key}"], meta[name="${key}"]`).getAttribute("content");
+    page
+      .locator(`meta[property="${key}"], meta[name="${key}"]`)
+      .getAttribute("content");
   expect(await meta("twitter:card")).toBe("summary_large_image");
   // Absolute, as the crawlers need, or new URL() throws
   const image = new URL(await meta("og:image"));
@@ -914,37 +916,86 @@ for (const [frame, request, reloads] of [
   });
 }
 
-// Apps' built-in browsers, like WebKit's views in iOS apps, and Apple's Lockdown
-// Mode have no Service Workers, which the demo can't do without, so the card
-// says so rather than loading forever
-test("the card shows that the browser lacks Service Workers", async () => {
-  const unsupported = await context.newPage();
-  watch(unsupported, "[unsupported tab] ");
-  const errors = [];
-  unsupported.on("pageerror", (error) => errors.push(error.message));
-  await unsupported.addInitScript(() => {
-    Object.defineProperty(Navigator.prototype, "serviceWorker", {
-      get: () => undefined,
-    });
+// The APIs that the demo can't do without, so the card says so rather than
+// loading forever or failing to boot. Apps' built-in browsers, like WebKit's
+// views in iOS apps, and Apple's Lockdown Mode have no Service Workers, and
+// Chrome has no WebAssembly with JavaScript optimization turned off.
+for (const [api, remove, hints] of [
+  [
+    "Service Workers",
+    () =>
+      Object.defineProperty(Navigator.prototype, "serviceWorker", {
+        get: () => undefined,
+      }),
+    [
+      "If you're in an app's built-in browser, open the page in a browser app instead.",
+      "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+    ],
+  ],
+  [
+    "WebAssembly",
+    () => delete globalThis.WebAssembly,
+    [
+      "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+      "If JavaScript optimization is turned off in your browser's settings or by your organization, allow it for this site.",
+    ],
+  ],
+]) {
+  test(`the card shows that the browser lacks ${api}`, async () => {
+    const unsupported = await context.newPage();
+    watch(unsupported, "[unsupported tab] ");
+    const errors = [];
+    unsupported.on("pageerror", (error) => errors.push(error.message));
+    await unsupported.addInitScript(remove);
+    try {
+      await unsupported.goto("/");
+      await expect(unsupported.locator("#status")).toHaveAttribute(
+        "data-state",
+        "error",
+      );
+      await expect(unsupported.locator("#status-text")).toHaveText(
+        [`This browser lacks APIs that the demo needs: ${api}.`, ...hints].join(
+          " ",
+        ),
+      );
+      await expect(unsupported.locator("#card")).toBeVisible();
+      await expect(unsupported.locator("#loader")).toHaveAttribute(
+        "data-state",
+        "error",
+      );
+      expect(errors).toEqual([]);
+    } finally {
+      await unsupported.close();
+    }
+  });
+}
+
+// Like an extension that runs its code in the page's workers first, from a
+// blob: URL, then their scripts with importScripts(), which module workers,
+// like the VMs', don't allow
+test("the card shows that something changes how the page starts workers", async () => {
+  const wrapped = await context.newPage();
+  watch(wrapped, "[wrapped tab] ");
+  await wrapped.addInitScript(() => {
+    const Original = Worker;
+    window.Worker = function (url, options) {
+      const script = `importScripts(${JSON.stringify(new URL(url, location.href).href)});`;
+      const blob = new Blob([script], { type: "text/javascript" });
+      return new Original(URL.createObjectURL(blob), options);
+    };
   });
   try {
-    await unsupported.goto("/");
-    await expect(unsupported.locator("#status")).toHaveAttribute(
+    await wrapped.goto("/");
+    await expect(wrapped.locator("#status")).toHaveAttribute(
       "data-state",
       "error",
     );
-    await expect(unsupported.locator("#status-text")).toHaveText(
-      "This browser lacks APIs that the demo needs: Service Workers. " +
-        "If you're in an app's built-in browser, open the page in a browser app instead. " +
-        "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+    await expect(wrapped.locator("#status-text")).toHaveText(
+      "Its VM didn't boot: something in this browser, likely an extension, changes how the page starts workers. " +
+        "Try a private window, where extensions are usually off, or another browser.",
     );
-    await expect(unsupported.locator("#card")).toBeVisible();
-    await expect(unsupported.locator("#loader")).toHaveAttribute(
-      "data-state",
-      "error",
-    );
-    expect(errors).toEqual([]);
+    await expect(wrapped.locator("#card")).toBeVisible();
   } finally {
-    await unsupported.close();
+    await wrapped.close();
   }
 });

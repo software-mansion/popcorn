@@ -477,6 +477,7 @@
       import {
         reportBoot,
         reportBootFailure,
+        reportBootRetry,
         reportRuntimeGone,
         reportSocketCrash,
         reportSocketGone,
@@ -535,18 +536,27 @@
       });
       document.addEventListener("keydown", hideOnEscape);
 
-      // The browser's APIs that the demo can't do without. Apps' built-in
-      // browsers, like WebKit's views in iOS apps, have no Service Workers,
-      // and Apple's Lockdown Mode turns off Service Workers and Web Locks.
       const missing = [
         ["Service Workers", navigator.serviceWorker],
         ["Web Locks", navigator.locks],
+        ["WebAssembly", globalThis.WebAssembly],
+        ["SharedArrayBuffer", globalThis.SharedArrayBuffer],
       ].flatMap(([name, api]) => (api ? [] : [name]));
       if (missing.length > 0) {
+        const lacks = (...names) => names.some((name) => missing.includes(name));
+        const hints = [
+          lacks("Service Workers", "Web Locks", "SharedArrayBuffer") &&
+            "If you're in an app's built-in browser, open the page in a browser app instead.",
+          lacks("Service Workers", "Web Locks", "WebAssembly") &&
+            "If you use Apple's Lockdown Mode, consider excluding this site from it.",
+          lacks("WebAssembly") &&
+            "If JavaScript optimization is turned off in your browser's settings or by your organization, allow it for this site.",
+        ].filter(Boolean);
         status(
-          `This browser lacks APIs that the demo needs: ${missing.join(" and ")}.
-          If you're in an app's built-in browser, open the page in a browser app instead.
-          If you use Apple's Lockdown Mode, consider excluding this site from it.`,
+          [
+            `This browser lacks APIs that the demo needs: ${new Intl.ListFormat("en").format(missing)}.`,
+            ...hints,
+          ].join("\n"),
           "error",
         );
         reportUnsupported(missing);
@@ -702,7 +712,8 @@
 
       const t0 = performance.now();
       let booted = false;
-      const popcorn = await Popcorn.init({
+      let retried = false;
+      const options = {
         distribution: relay,
         timeoutsMs,
         // Livebook's URLs are under the tab's path, see LivebookWasm.Application
@@ -723,13 +734,34 @@
           if ("text" in event) socket.onmessage?.({ data: event.text });
           else socket.onmessage?.({ data: socket.binaryFrame(toBytes(event.binary)) });
         },
-      }).catch((error) => {
-        status(`Its VM didn't boot: ${error?.message ?? error}`, "error");
-        reportBootFailure("livebook", error);
-        throw error;
-      });
+      };
+      const popcorn = await Popcorn.init(options)
+        // Its files that don't load, usually as the connection drops, load once
+        // more, with a VM of their own
+        .catch((error) => {
+          if (error?.t !== "asset:load" || error.data.kind === "manifest-entry") throw error;
+          retried = true;
+          console.warn(`[shell] Livebook's VM's files didn't load, so they load again: ${error.message}`);
+          reportBootRetry("livebook", error);
+          status("Loading VM again…");
+          return Popcorn.init(options);
+        })
+        .catch((error) => {
+          const injected = error?.t === "vm:exited" && String(error.data?.data).includes("importScripts");
+          status(
+            injected
+              ? `Its VM didn't boot: something in this browser, likely an extension, changes how the page starts workers.
+                Try a private window, where extensions are usually off, or another browser.`
+              : `Its VM didn't boot: ${error?.message ?? error}`,
+            "error",
+          );
+          reportBootFailure("livebook", error, { retried });
+          // Nothing else can run. Thrown, the error would reach Sentry again.
+          console.error(error);
+          return new Promise(() => {});
+        });
       booted = true;
-      reportBoot("livebook", performance.now() - t0);
+      reportBoot("livebook", performance.now() - t0, { retried });
       status("Starting…", "loading", performance.now() - t0);
 
       // Binary frames that are valid UTF-8 arrive as strings

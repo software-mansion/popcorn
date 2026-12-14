@@ -26,7 +26,8 @@ export type PopcornErrors = {
   "genserver:unserializable": EmptyData;
   "stdio:overflow": { capacityBytes: number; attemptedBytes: number };
   "asset:load":
-    | { kind: "manifest" | "tarball"; url: string }
+    | { kind: "manifest"; url: string }
+    | { kind: "tarball" | "wasm" | "script"; url: string; reason: string }
     | { kind: "manifest-entry"; url: string; name: string; available: string[] };
   "runtime:eval-unavailable": EmptyData;
 };
@@ -133,9 +134,14 @@ function message(error: SerializedError): string {
     case "stdio:overflow":
       return `Stdin chunk exceeds the ${error.data.capacityBytes} byte queue capacity`;
     case "asset:load":
-      return error.data.kind === "manifest-entry"
-        ? `Missing manifest entry: '${error.data.name}' in '${error.data.url}'. Available entries: ${error.data.available.join(", ")}`
-        : `Failed to load ${error.data.kind}: '${error.data.url}'`;
+      switch (error.data.kind) {
+        case "manifest-entry":
+          return `Missing manifest entry: '${error.data.name}' in '${error.data.url}'. Available entries: ${error.data.available.join(", ")}`;
+        case "manifest":
+          return `Failed to load manifest: '${error.data.url}'`;
+        default:
+          return `Failed to load ${error.data.kind}: '${error.data.url}': ${error.data.reason}`;
+      }
     case "runtime:eval-unavailable":
       return "JS eval is unavailable; run_js requires a Content-Security-Policy that allows 'unsafe-eval'";
     default:
@@ -256,8 +262,11 @@ function isAssetLoadData(value: unknown): value is PopcornErrors["asset:load"] {
   }
   switch (value.kind) {
     case "manifest":
-    case "tarball":
       return true;
+    case "tarball":
+    case "wasm":
+    case "script":
+      return objectWithKeys(value, ["reason"]) && typeof value.reason === "string";
     case "manifest-entry":
       return (
         objectWithKeys(value, ["name", "available"]) &&

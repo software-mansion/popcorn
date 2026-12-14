@@ -1,3 +1,4 @@
+import { err } from "./errors";
 import type { EmscriptenModule } from "./types";
 
 const LOOKUP_TIMEOUT_MS = 100;
@@ -61,9 +62,11 @@ export class Assets {
     };
   }
 
+  /** A tarball of the VM's applications. */
   binary(asset: Asset): Promise<Uint8Array<ArrayBuffer>> {
     return this.load(
       asset,
+      "tarball",
       async (response) => new Uint8Array(await response.arrayBuffer()),
     );
   }
@@ -72,7 +75,7 @@ export class Assets {
     url: string,
     sha256?: string,
   ): Promise<Required<Pick<EmscriptenModule, "instantiateWasm">>> {
-    const module = await this.load({ url, sha256 }, (response) =>
+    const module = await this.load({ url, sha256 }, "wasm", (response) =>
       WebAssembly.compileStreaming(
         new Response(response.body, {
           headers: { "Content-Type": "application/wasm" },
@@ -88,8 +91,14 @@ export class Assets {
     };
   }
 
+  /**
+   * Fails with an `asset:load` error when the file doesn't load, for whatever
+   * reason: its download fails, its response isn't OK, which fetch() resolves
+   * with, or it doesn't compile.
+   */
   private async load<T>(
     asset: Asset,
+    kind: "tarball" | "wasm",
     consume: (response: Response) => Promise<T>,
   ): Promise<T> {
     const { url, sha256 } = asset;
@@ -111,9 +120,19 @@ export class Assets {
       }
     }
 
-    const response = await fetch(url);
-    if (!response.ok)
-      throw new Error(`Failed to load ${url}: HTTP ${response.status}`);
+    let response: Response;
+    try {
+      response = await fetch(url);
+    } catch (error) {
+      throw err("asset:load", { kind, url, reason: String(error) });
+    }
+    if (!response.ok) {
+      throw err("asset:load", {
+        kind,
+        url,
+        reason: `HTTP ${response.status}`,
+      });
+    }
     if (storage !== null && hash !== null && response.body !== null) {
       const body = response.clone().body!;
       if (storage instanceof MessagePort) {
@@ -129,7 +148,12 @@ export class Assets {
         void store(storage, hash, body);
       }
     }
-    return consume(response);
+
+    try {
+      return await consume(response);
+    } catch (error) {
+      throw err("asset:load", { kind, url, reason: String(error) });
+    }
   }
 }
 

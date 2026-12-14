@@ -152,13 +152,165 @@ test("a socket handler that crashes is reported", async () => {
   expect(report.contexts.socket.code).toBe(1011);
 });
 
+// As with JavaScript optimization turned off, see livebook.spec.js
+test("a browser that lacks WebAssembly is reported as unsupported", async () => {
+  const unsupported = await context.newPage();
+  await unsupported.addInitScript(() => delete globalThis.WebAssembly);
+  try {
+    await unsupported.goto("/");
+    const message = "Unsupported browser: no WebAssembly";
+    await expect.poll(() => reports(message).length).toBe(1);
+    const [report] = reports(message);
+    expect(report.level).toBe("warning");
+    expect(report.tags.unsupported).toBe("WebAssembly");
+  } finally {
+    await unsupported.close();
+  }
+});
+
+const retries = () =>
+  reports("Livebook's VM's files didn't load, retrying");
+
+// A VM that fails to boot, with the error's message: the VM exits, as an
+// application that fails to start does, here kernel with an invalid setting,
+// the VM's worker fails, as an extension that runs its code in workers first
+// makes it, see livebook.spec.js, or the browser fails to download the VM's
+// WebAssembly module, also once more. It's reported once, rather than also
+// as an uncaught error.
+for (const [name, tag, fail, error, retried] of [
+  [
+    "its app fails to start",
+    "vm:exited",
+    (page) =>
+      page.route(
+        (url) => url.pathname === "/",
+        async (route) => {
+          const response = await route.fetch();
+          const page = await response.text();
+          const args = `extraArgs: ["-livebook_wasm_base_path", base]`;
+          expect(page).toContain(args);
+          const body = page
+            .replace(
+              'name="sentry-dsn" content=""',
+              `name="sentry-dsn" content="${DSN}"`,
+            )
+            .replace(
+              args,
+              args.replace("]", `, "-kernel", "logger_level", "bogus"]`),
+            );
+          await route.fulfill({ response, body });
+        },
+      ),
+    "Kernel pid terminated (application_controller)",
+    false,
+  ],
+  [
+    "something changes how the page starts workers",
+    "vm:exited",
+    (page) =>
+      page.addInitScript(() => {
+        const Original = Worker;
+        window.Worker = function (url, options) {
+          const script = `importScripts(${JSON.stringify(new URL(url, location.href).href)});`;
+          const blob = new Blob([script], { type: "text/javascript" });
+          return new Original(URL.createObjectURL(blob), options);
+        };
+      }),
+    "Failed to execute 'importScripts' on 'WorkerGlobalScope'",
+    false,
+  ],
+  [
+    "its WebAssembly module doesn't download",
+    "asset:load",
+    (page) => page.route("**/out/otp/vm/*.wasm", (route) => route.abort()),
+    "Failed to load wasm",
+    true,
+  ],
+]) {
+  test(`a VM that doesn't boot is reported with its error's message, as ${name}`, async () => {
+    const failing = await context.newPage();
+    const errors = [];
+    failing.on("pageerror", (error) => errors.push(error.message));
+    await fail(failing);
+    const message = `Livebook's VM didn't boot: ${tag}`;
+    const before = { failures: reports(message).length, retries: retries().length };
+    try {
+      await failing.goto("/");
+      await expect.poll(() => reports(message).length).toBe(before.failures + 1);
+      const report = reports(message).at(-1);
+      expect(report.level).toBe("error");
+      expect(report.contexts.boot.message).toContain(error);
+      expect(report.tags.boot_error).toBe(report.contexts.boot.message);
+      expect(report.tags.retried).toBe(retried ? "yes" : undefined);
+      expect(retries()).toHaveLength(before.retries + (retried ? 1 : 0));
+      expect(errors).toEqual([]);
+    } finally {
+      await failing.close();
+    }
+  });
+}
+
+// As when the connection drops for a moment
+test("a VM whose files download only the second time boots, reported as retried", async () => {
+  const flaky = await context.newPage();
+  let failed = false;
+  await flaky.route("**/out/otp/vm/*.wasm", (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    return route.abort();
+  });
+  const booted = () => reports("Livebook's VM booted");
+  const before = { boots: booted().length, retries: retries().length };
+  try {
+    await flaky.goto("/");
+    await expect(flaky.locator("#status-text")).toHaveText("Running");
+    await expect.poll(() => booted().length).toBe(before.boots + 1);
+    expect(booted().at(-1).tags.retried).toBe("yes");
+    expect(retries()).toHaveLength(before.retries + 1);
+    const [retry] = retries().slice(-1);
+    expect(retry.level).toBe("warning");
+    expect(retry.tags.boot).toBe("asset:load");
+    expect(retry.contexts.boot).toMatchObject({ kind: "wasm" });
+  } finally {
+    await flaky.close();
+  }
+});
+
+// Like an extension's script in the page, which none of the page's code runs
+// from blob: URLs as
+test("errors of code from blob: URLs are tagged as injected", async () => {
+  await page.evaluate(() => {
+    const script = document.createElement("script");
+    const code = 'throw new Error("thrown by injected code")';
+    script.src = URL.createObjectURL(
+      new Blob([code], { type: "text/javascript" }),
+    );
+    document.head.append(script);
+  });
+  const thrown = () =>
+    events.filter(
+      (event) =>
+        event.exception?.values?.[0]?.value === "thrown by injected code",
+    );
+  await expect.poll(() => thrown().length).toBe(1);
+  expect(thrown()[0].tags.source).toBe("injected");
+  // The page's own reports aren't
+  const [crash] = reports("A WebSocket's handler crashed in Livebook's VM");
+  expect(crash.tags.source).toBeUndefined();
+});
+
+// Besides injected code's, like an extension's whose worker fails before the
+// VM's boot failure is reported, if Sentry's SDK has loaded by then
 test("nothing else is reported as an error", async () => {
   const expected = [
     "A WebSocket's socket process was gone without closing it",
     "A WebSocket's handler crashed in Livebook's VM",
+    "Livebook's VM didn't boot: vm:exited",
+    "Livebook's VM didn't boot: asset:load",
   ];
   const errors = events
     .filter((event) => ["error", "fatal"].includes(event.level))
+    .filter((event) => event.tags?.source !== "injected")
     .map((event) => event.message ?? event.exception?.values?.[0]?.value);
   expect(errors.filter((error) => !expected.includes(error))).toEqual([]);
 });
