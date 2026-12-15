@@ -24,7 +24,8 @@ RUN mix deps.get && \
     mix cook
 
 # Sentry's settings, see public/sentry.js. Without a DSN, the page reports
-# nothing. After the cooking, as the release changes with every commit.
+# nothing. After the cooking, as the release changes with every commit. The
+# release is also in the URLs of the page's scripts, see public/index.html.
 ARG SENTRY_DSN
 ARG SENTRY_MODE
 ARG APP_VERSION
