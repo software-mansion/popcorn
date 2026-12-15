@@ -6,6 +6,9 @@ defmodule NotebookVM.Application do
   # the standalone runtime's OS process. See LivebookWasm.Runtime.
   @impl true
   def start(_type, _args) do
+    # The VM boots as a node, which Livebook's VM connects to once it's
+    # registered
+    PopcornExtensions.Distribution.register()
     NotebookVM.MixInstall.setup()
     children = [{Task, &NotebookVM.Docs.load/0}]
     Supervisor.start_link(children, strategy: :one_for_one, name: NotebookVM.Supervisor)

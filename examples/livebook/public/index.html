@@ -649,7 +649,7 @@
         if (action === "start") {
           const t0 = performance.now();
           const runtime = Popcorn.init({
-            distribution: relay,
+            extensions: { popcorn_dist: { transport: relay } },
             timeoutsMs,
             beam: {
               otpAssetsRoot: notebookVm,
@@ -741,7 +741,7 @@
       let booted = false;
       let retried = false;
       const options = {
-        distribution: relay,
+        extensions: { popcorn_dist: { transport: relay } },
         timeoutsMs,
         // Livebook's URLs are under the tab's path, see LivebookWasm.Application
         beam: { extraArgs: ["-livebook_wasm_base_path", base] },

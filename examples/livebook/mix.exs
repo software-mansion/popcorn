@@ -23,6 +23,7 @@ defmodule LivebookWasm.MixProject do
   defp deps do
     [
       {:popcorn, path: "../../popcorn/elixir"},
+      {:popcorn_extensions, path: "../../extensions"},
       {:livebook, "~> 0.19.10", runtime: false},
       # Supports LivebookWasm.Plug's WebSockets from 0.7.1. Livebook's Phoenix
       # 1.8.7 requires ~> 0.5.3.
