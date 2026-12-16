@@ -54,6 +54,49 @@ test.describe("pid", () => {
     });
   });
 
+  // Erlang writes the node's name into the pids that it encodes, which changes
+  // as distribution starts
+  test("pids from before the node gets its name", async ({ otp }) => {
+    const boot = await otp.tryBoot(
+      evalOpts(`
+          Self = self(),
+          'Elixir.Popcorn.JS':'run!'(
+            <<"({target}) => { globalThis.early = target; }">>,
+            #{target => Self}
+          ),
+          %% A request whose answer comes once the node has its name
+          spawn(fun() ->
+            Self ! {answer, 'Elixir.Popcorn.JS':run(
+              <<"() => new Promise((resolve) => { globalThis.answer = resolve; })">>,
+              #{}
+            )}
+          end),
+          Asked = fun Wait() ->
+            case 'Elixir.Popcorn.JS':'run!'(<<"() => globalThis.answer !== undefined">>, #{}) of
+              true -> ok;
+              false -> timer:sleep(10), Wait()
+            end
+          end,
+          Asked(),
+          {ok, _} = net_kernel:start('pid@popcorn', #{name_domain => longnames}),
+          'Elixir.Popcorn.JS':'run!'(<<"() => globalThis.answer('late')">>, #{}),
+          Answer = receive {answer, A} -> A after 10000 -> timeout end,
+          'Elixir.Popcorn.JS':'run!'(
+            <<"(_args, {send}) => send(globalThis.early, 'early')">>,
+            #{}
+          ),
+          Early = receive {wasm, E} -> E after 10000 -> timeout end,
+          ok = wasm:send(#{named => #{answer => Answer, early => Early}}),
+          receive stop -> ok end.
+        `),
+    );
+    assert(boot.ok);
+
+    expect(await otp.waitForEvent("named")).toEqual({
+      named: { answer: ["ok", "late"], early: "early" },
+    });
+  });
+
   test("invalid", async ({ createOtp, otp }) => {
     const deadBoot = await otp.tryBoot(
       evalOpts(`
