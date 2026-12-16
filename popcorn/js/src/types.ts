@@ -90,11 +90,11 @@ export type BeamBootOptions = {
    *
    * Use `schedulers()` to set thread counts.
    */
-  emulatorArgs?: string[];
+  emulatorArgs?: readonly string[];
   /** Erlang arguments after the boot arguments, such as `-eval` expressions. */
-  extraArgs?: string[];
+  extraArgs?: readonly string[];
   /** VM environment variables. */
-  env?: Record<string, string>;
+  env?: Readonly<Record<string, string>>;
   /** Resolved maximum Wasm linear memory in bytes. */
   maxMemoryBytes: number;
   ttySize: TtySize;
