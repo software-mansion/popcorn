@@ -55,6 +55,11 @@ defmodule Popcorn.JSTest do
       assert JS.run("f", %{mode: :js_error}) == {:error, {:js, "TypeError: x"}}
     end
 
+    test "translates an unserializable result" do
+      assert JS.run("f", %{mode: :unserializable}) ==
+               {:error, {:js, {:unserializable, :lossy_int}}}
+    end
+
     test "lets other errors propagate untranslated" do
       assert_raise ArgumentError, fn -> JS.run("f", %{mode: :badarg}) end
       assert_raise RuntimeError, "boom", fn -> JS.run("f", %{mode: :raise}) end

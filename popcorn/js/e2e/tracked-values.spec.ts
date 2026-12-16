@@ -20,26 +20,24 @@ test.describe("tracked values", () => {
   test("identity", async ({ otp }) => {
     const boot = await otp.tryBoot(
       evalOpts(`
-          Tracked = wasm:run_js(
+          Tracked = 'Elixir.Popcorn.JS':'run!'(
             <<"() => new TrackedValue({n: 1})">>,
             #{}
           ),
-          Mutated = wasm:run_js(
+          Mutated = 'Elixir.Popcorn.JS':'run!'(
             <<"({tracked}) => ++tracked.n">>,
             #{tracked => Tracked}
           ),
-          Ref = wasm:run_js(
-            <<"() => document.createElement('div')">>,
-            #{},
-            [{return, ref}]
+          Ref = 'Elixir.Popcorn.JS':'run!'(
+            <<"() => new TrackedValue(document.createElement('div'))">>,
+            #{}
           ),
-          Tag = wasm:run_js(<<"({ref}) => ref.tagName">>, #{ref => Ref}),
-          Wrapped = wasm:run_js(
+          Tag = 'Elixir.Popcorn.JS':'run!'(<<"({ref}) => ref.tagName">>, #{ref => Ref}),
+          Wrapped = 'Elixir.Popcorn.JS':'run!'(
             <<"() => new TrackedValue({n: 5})">>,
-            #{},
-            [{return, ref}]
+            #{}
           ),
-          Nested = wasm:run_js(
+          Nested = 'Elixir.Popcorn.JS':'run!'(
             <<"(args) => args.list[0].n + args.wrap.value.n">>,
             #{list => [Wrapped], wrap => #{value => Wrapped}}
           ),
@@ -66,7 +64,7 @@ test.describe("tracked values", () => {
       evalOpts(`
           spawn(fun() ->
             lists:foreach(fun(I) ->
-              H = wasm:run_js(
+              H = 'Elixir.Popcorn.JS':'run!'(
                 <<"({i}) => new TrackedValue(
                   {label: 'tracked-' + i},
                   () => globalThis.popcorn.cleanup()
@@ -98,7 +96,7 @@ test.describe("tracked values", () => {
           Runner = spawn(fun() ->
             receive
               {tracked, H} ->
-                V = wasm:run_js(
+                V = 'Elixir.Popcorn.JS':'run!'(
                   <<"async ({h}) => {
                     await globalThis.popcorn.runJs.pause();
                     return {
@@ -113,7 +111,7 @@ test.describe("tracked values", () => {
             end
           end),
           spawn(fun() ->
-            H = wasm:run_js(
+            H = 'Elixir.Popcorn.JS':'run!'(
               <<"() => new TrackedValue(
                 {value: 'tracked argument'},
                 () => globalThis.popcorn.cleanup()
@@ -168,7 +166,7 @@ test.describe("tracked values", () => {
     const closedBoot = closed.tryBoot(
       evalOpts(`
           spawn(fun() ->
-            H = wasm:run_js(
+            H = 'Elixir.Popcorn.JS':'run!'(
               <<"() => new TrackedValue(
                 {id: 'A'},
                 () => globalThis.popcorn.cleanup()
@@ -183,7 +181,7 @@ test.describe("tracked values", () => {
     const liveBoot = live.tryBoot(
       evalOpts(`
           true = register(controller, self()),
-          H = wasm:run_js(
+          H = 'Elixir.Popcorn.JS':'run!'(
             <<"() => new TrackedValue({id: 'B'})">>,
             #{}
           ),

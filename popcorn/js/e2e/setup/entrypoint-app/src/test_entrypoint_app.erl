@@ -47,7 +47,7 @@ startup_event("bridge") ->
     undefined = application:get_env(popcorn, strip),
     ok = wasm:send(#{configured_answer => 42}),
     ok = wasm:send(#{startup_send => true}),
-    42 = wasm:run_js(
+    42 = 'Elixir.Popcorn.JS':'run!'(
         <<"async (_args, {trySend}) => { const result = await trySend('startup_listener', {startup_action: true}); if (!result.ok) throw result.error; return 42; }">>,
         #{}
     ),
