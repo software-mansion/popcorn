@@ -245,7 +245,7 @@ type BuildArgsArgs = {
   entrypoint: string | null;
   noshell: boolean;
   emulator: string[];
-  extra: string[];
+  extra: readonly string[];
 };
 
 function buildArgs({
@@ -328,7 +328,7 @@ export function schedulers(opts: SchedulerOptions): string[] {
   return ["-S", base, "-SDcpu", dirtyCpu, "-SDio", dirtyIo].map(String);
 }
 
-export function applyDefaults(rawEmulatorArgs: string[]): {
+export function applyDefaults(rawEmulatorArgs: readonly string[]): {
   emulatorArgs: string[];
   threadPoolSize: number;
 } {
@@ -344,7 +344,7 @@ export function applyDefaults(rawEmulatorArgs: string[]): {
 
 // Mimics how the BEAM calculates numbers of threads to spawn
 // for various purposes
-function resolveThreadPoolSize(emulatorArgs: string[]): number {
+function resolveThreadPoolSize(emulatorArgs: readonly string[]): number {
   const nonSchedulerThreads = 3;
   const flags = parseNumericFlags(emulatorArgs);
   const base = flags.get("S") ?? navigator.hardwareConcurrency ?? 1;
@@ -355,7 +355,7 @@ function resolveThreadPoolSize(emulatorArgs: string[]): number {
   return nonSchedulerThreads + base + dirtyCpu + dirtyIo + async + poll;
 }
 
-function parseNumericFlags(emulatorArgs: string[]): Map<string, number> {
+function parseNumericFlags(emulatorArgs: readonly string[]): Map<string, number> {
   const numericFlagRegex = /(?:^|\0)-(?<flag>[A-Za-z]+)\0?(?<value>\d[^\0]*)/g;
 
   return new Map(

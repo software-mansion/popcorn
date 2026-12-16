@@ -10,6 +10,12 @@ export const plugins = [
   rollup({ rootDir: "." }),
   esbuild({ rootDir: "." }),
 ];
+// Popcorn doesn't change its options, so they can be readonly
+const constOptions = {
+  beam: { extraArgs: ["-name", "a@popcorn"], env: { LANG: "C" } },
+  tty: { size: { columns: 100, rows: 30 } },
+} as const;
+Popcorn.init(constOptions);
 
 // @ts-expect-error PopcornError is a constructor.
 export const invalidError: symbol = PopcornError;
