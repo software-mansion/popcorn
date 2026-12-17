@@ -17,6 +17,16 @@ defmodule Popcorn.JS.FakeBridge do
 
   def request(%{name: "run_js", args: run}, opts), do: run_js(run, opts)
 
+  def request(%{name: "register_extension", args: registration}, opts) do
+    Process.put(:registered_extension, {registration, opts})
+
+    case registration.args do
+      %{mode: :timeout} -> :erlang.error(:request_timeout)
+      %{mode: :js_error} -> error("TypeError: x")
+      %{} -> ok(nil)
+    end
+  end
+
   defp run_js(%{args: %{mode: :timeout}}, _opts), do: :erlang.error(:request_timeout)
   defp run_js(%{args: %{mode: :js_error}}, _opts), do: error("TypeError: x")
 

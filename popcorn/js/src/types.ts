@@ -55,8 +55,10 @@ export type DistEndpoint = {
 
 /**
  * Accepts {@link DistEndpoint} and returns function - a handler for
- * distribution events sent by the VM. Popcorn calls it each time the VM
- * boots, with a new endpoint.
+ * distribution events sent by the VM. The `popcorn_dist` package's extension
+ * takes it as its configuration,
+ * `Popcorn.init({ extensions: { popcorn_dist: { transport } } })`, and calls
+ * it when the VM's distribution starts, with the VM's endpoint.
  *
  * The events are the following:
  * - {@link DistNodeEvent} - tells when a node starts or stops,
@@ -69,6 +71,62 @@ export type DistEndpoint = {
 export type DistTransport = (
   endpoint: DistEndpoint,
 ) => (event: DistNodeEvent | DistConnectionEvent) => void;
+
+/**
+ * JavaScript that the VM's code sends messages to by name, such as the
+ * JavaScript side of a library that needs the page. The library registers it
+ * with `Popcorn.JS.register_extension/4`, often as it starts, and sends to it
+ * with `Popcorn.JS.send_extension/2`:
+ *
+ * ```elixir
+ * Popcorn.JS.register_extension(:my_lib, """
+ * (_args, {send}) => ({
+ *   onMessage: (message) => send("my_lib_server", {echo: message}),
+ * })
+ * """)
+ *
+ * Popcorn.JS.send_extension(:my_lib, "hello")
+ * ```
+ *
+ * The extension's code is a function of `register_extension`'s `args` and an
+ * `ExtensionContext`, which returns the extension.
+ * {@link Extension.onMessage} receives the messages, rather than `onEvent`
+ * handlers. Messages to a name that nothing registered are dropped. The
+ * extension sends to the VM with the context's `send`.
+ *
+ * An instance whose VM registered an extension can't restart with `boot()`:
+ * the next VM needs a new instance, from `Popcorn.init()`.
+ */
+export type Extension = {
+  /** Receives the VM's messages to the extension, in order. */
+  readonly onMessage?: (message: AnyValue) => void;
+  /**
+   * Called once when the extension stops: when the VM stops, however it stops,
+   * or when the VM's code registers another extension with its name.
+   */
+  readonly onStop?: () => void;
+};
+
+/**
+ * Values that the extensions of several Popcorn instances share, as the page
+ * passes the state to each of them in their configuration. Each VM runs its
+ * extension's code anew, so the state is where the runs find the same values.
+ *
+ * A state is meant for one extension: extensions that share one could use the
+ * same keys. Create it with `extensionSharedState()`.
+ */
+export type ExtensionSharedState = {
+  /**
+   * The settings that the page created the state with, or `undefined`. They
+   * are the same for all the instances, unlike the extension's configuration,
+   * and only the extension interprets them.
+   */
+  readonly options: unknown;
+  /**
+   * Returns the value under `key`, which `create` makes the first time.
+   */
+  readonly get: <T>(key: string, create: () => T) => T;
+};
 
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */
 export type BeamTarget = { name: string } | { pid: Uint8Array };

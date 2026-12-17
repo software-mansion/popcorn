@@ -8,9 +8,9 @@ import {
 } from "@playwright/test";
 import type {
   atom,
-  createDistributionRelay,
   DistConnectionEvent,
   DistTransport,
+  ExtensionSharedState,
   Popcorn,
   PopcornOpts,
   PopcornEvent,
@@ -18,6 +18,7 @@ import type {
   Pid,
   PopcornError,
   SerializedError,
+  extensionSharedState,
   tuple,
 } from "@swmansion/popcorn";
 
@@ -27,18 +28,23 @@ declare global {
     Popcorn: typeof Popcorn;
     popcorn: {
       atom: typeof atom;
+      extensionSharedState: typeof extensionSharedState;
       tuple: typeof tuple;
-      createDistributionRelay: typeof createDistributionRelay;
     };
     distTransports?: Map<string, DistTransport>;
+    distClusters?: Map<string, ExtensionSharedState>;
   }
 }
 
 /** The e2e page's transport for the distribution, as functions can't be
- * passed to it: the page's relay, or a MessageChannel between two instances,
- * as a custom transport would */
-export type DistTransportName = "relay" | "channel";
-type InitOptions = PopcornOpts & { transport?: DistTransportName };
+ * passed to it: the relay of popcorn_dist's cluster, a shared state that the
+ * page keeps by the `cluster` option's name, a MessageChannel between two
+ * instances, as a custom transport would, or none */
+export type DistTransportName = "relay" | "channel" | "none";
+type InitOptions = PopcornOpts & {
+  transport?: DistTransportName;
+  cluster?: string;
+};
 type BootResult = Result<null>;
 type CallOptions = { timeoutMs?: number };
 type EventWaiter = (event: PopcornEvent) => void;
@@ -225,18 +231,39 @@ function createOtp(id: string): Otp {
     if (!condition) throw new Error(message);
   }
 
-  // The page has one transport of each kind, which its instances share
-  function distTransport(name: DistTransportName): DistTransport {
+  // The page has one channel, which its two instances share
+  function sharedChannelTransport(): DistTransport {
     window.distTransports ??= new Map();
-    let transport = window.distTransports.get(name);
+    let transport = window.distTransports.get("channel");
     if (transport === undefined) {
-      transport =
-        name === "relay"
-          ? window.popcorn.createDistributionRelay()
-          : channelTransport();
-      window.distTransports.set(name, transport);
+      transport = channelTransport();
+      window.distTransports.set("channel", transport);
     }
     return transport;
+  }
+
+  function sharedCluster(name: string): ExtensionSharedState {
+    window.distClusters ??= new Map();
+    let cluster = window.distClusters.get(name);
+    if (cluster === undefined) {
+      cluster = window.popcorn.extensionSharedState();
+      window.distClusters.set(name, cluster);
+    }
+    return cluster;
+  }
+
+  function distConfig(
+    transport: DistTransportName,
+    cluster: string,
+  ): Record<string, unknown> {
+    switch (transport) {
+      case "relay":
+        return { popcorn_dist: { cluster: sharedCluster(cluster) } };
+      case "channel":
+        return { popcorn_dist: { transport: sharedChannelTransport() } };
+      case "none":
+        return {};
+    }
   }
 
   // Carries the connection events of two instances over a MessageChannel.
@@ -372,12 +399,13 @@ function createOtp(id: string): Otp {
     }
 
     private withLogHandlers(options: InitOptions): PopcornOpts {
-      const { transport, ...popcornOptions } = options;
+      const { transport, cluster, ...popcornOptions } = options;
       return {
         ...popcornOptions,
-        ...(transport === undefined
-          ? {}
-          : { distribution: distTransport(transport) }),
+        extensions: {
+          ...popcornOptions.extensions,
+          ...distConfig(transport ?? "none", cluster ?? "default"),
+        },
         onStdout: (text) => console.log(`${this.logPrefix} stdout:`, text),
         onStderr: (text) => console.error(`${this.logPrefix} stderr:`, text),
         onError: (event) => {

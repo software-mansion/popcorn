@@ -43,6 +43,68 @@ defmodule Popcorn.JS do
   Use a `t:tracked_value/0` to keep a JavaScript value's identity, and `bytes/1` to send a
   binary as bytes.
 
+  ## Extensions
+
+  A library that needs the page, like one that opens connections only the page can, can
+  ship its JavaScript side as an extension. The library registers it with
+  `register_extension/4`, often as it starts, and sends to it with `send_extension/2`,
+  without waiting for a reply:
+
+  ```elixir
+  :ok =
+    Popcorn.JS.register_extension(:my_lib, \"""
+    (_args, {send}) => ({
+      onMessage: (message) => send("my_lib_server", {echo: message}),
+      onStop: () => {},
+    })
+    \""")
+
+  Popcorn.JS.send_extension(:my_lib, "hello")
+  ```
+
+  The extension's code is a function that returns the extension. `onMessage` receives
+  the messages in order. The extension sends to the VM with the helpers that the function
+  gets, `run/3`'s, like `send`. Both work while the VM boots. `onStop` is called when the
+  VM stops, or when another extension registers with the same name. Sending to a pid, rather than a name, keeps an extension's
+  late messages from reaching a process that took the name over, like a restarted server.
+  Messages to a name that nothing registered are dropped. A Popcorn instance whose VM
+  registered an extension can't restart with `boot()`: the next VM needs a new instance.
+
+  The page can configure an extension with the `extensions` option of `Popcorn.init`, by
+  name, and the extension's function gets its configuration as `config`, next to the
+  helpers:
+
+  ```js
+  Popcorn.init({extensions: {my_lib: {endpoint: "/api"}}})
+  ```
+
+  ```js
+  (_args, {config}) => ({onMessage: ...})
+  ```
+
+  The configuration stays in the page, so it can hold any value, like functions. For the
+  extensions of several instances to share values, the page passes them the same
+  `ExtensionSharedState`, from `extensionSharedState()`, which keeps values by
+  key:
+
+  ```js
+  const cluster = extensionSharedState();
+  Popcorn.init({extensions: {my_lib: {cluster}}})
+  ```
+
+  ```js
+  const relay = config.cluster.get("relay", () => createRelay());
+  ```
+
+  Settings that must be the same for all the instances, unlike their configurations, go
+  to the state, as `extensionSharedState(options)`, and the extension reads them
+  as `config.cluster.options`.
+
+  The library can ship the function in its `priv` directory, which the package includes,
+  and read it with `Application.app_dir/2`. The page evaluates it as an expression, so it
+  can't have `import` or `export` statements, and it's evaluated for each VM: state that
+  the page's VMs share belongs in an `ExtensionSharedState`.
+
   ## Outside the browser
 
   Use `available?/0` to check if your code is running natively or in the browser.
@@ -79,6 +141,9 @@ defmodule Popcorn.JS do
   @type message :: {:wasm, payload :: term()}
 
   @type run_opts :: [{:timeout, timeout()}]
+
+  defguardp is_extension_name(name)
+            when (is_atom(name) and name not in [nil, true, false]) or is_binary(name)
 
   @doc """
   Matches a `t:message/0` sent from JavaScript.
@@ -185,6 +250,32 @@ defmodule Popcorn.JS do
   end
 
   @doc """
+  Registers a JavaScript extension as `name`, which `send_extension/2` sends messages to.
+
+  `code` defines a function with the signature `(args, context) => extension`, which the
+  page evaluates and calls like `run/3`'s, with the `args` map converted to JavaScript
+  values. `context` has `run/3`'s helpers, like `send`, which keep working after the
+  function returns, and `config`, the page's configuration for the extension. The
+  function returns the extension, an object with the optional `onMessage` and `onStop`,
+  rather than a promise. An extension registered with the same name before stops.
+
+  Returns `:ok` once the extension is registered, so it gets the messages that
+  `send_extension/2` sends after that. Returns `{:error, {:js, reason}}` if the function
+  fails, and `{:error, :timeout}` like `run/3`. See [Extensions](#module-extensions).
+
+  ## Options
+
+  - `:timeout` - the reply timeout, or `:infinity`. Defaults to `5_000` ms.
+  """
+  @spec register_extension(atom() | String.t(), String.t(), map(), run_opts()) ::
+          :ok | {:error, :timeout | {:js, term()}}
+  def register_extension(name, code, args \\ %{}, opts \\ [])
+      when is_extension_name(name) and is_binary(code) and is_map(args) do
+    with {:ok, _} <- request("register_extension", %{name: name, code: code, args: args}, opts),
+         do: :ok
+  end
+
+  @doc """
   Marks a binary to reach JavaScript as a `Uint8Array`, even when it's valid UTF-8.
 
   JavaScript otherwise receives binaries that are valid UTF-8 as strings.
@@ -205,6 +296,16 @@ defmodule Popcorn.JS do
   @spec send(term()) :: :ok
   def send(message) do
     bridge().send(message)
+  end
+
+  @doc """
+  Sends a message to the JavaScript extension registered as `name`.
+
+  Doesn't wait for delivery. See [Extensions](#module-extensions).
+  """
+  @spec send_extension(atom() | String.t(), term()) :: :ok
+  def send_extension(name, message) when is_extension_name(name) do
+    bridge().send(%{"_popcorn" => %{"t" => "extension", "name" => name, "payload" => message}})
   end
 
   defp request(name, args, opts) do
