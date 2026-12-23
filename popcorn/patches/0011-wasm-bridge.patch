@@ -1180,10 +1180,10 @@ index 3b672dc41a554cf7d5440ccfd94e85bd44b61d35..4e5efb04e7eb04556ff14dc3ba8e0d83
  	    ]},
 diff --git a/erts/preloaded/src/wasm.erl b/erts/preloaded/src/wasm.erl
 new file mode 100644
-index 0000000000000000000000000000000000000000..6a4957405418f007f0f6eb0c695a68d9b0ccdb1b
+index 0000000000000000000000000000000000000000..2d342652a587167e978d17cd495b28cddce41bde
 --- /dev/null
 +++ b/erts/preloaded/src/wasm.erl
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,162 @@
 +%%
 +%% %CopyrightBegin%
 +%%
@@ -1233,7 +1233,7 @@ index 0000000000000000000000000000000000000000..6a4957405418f007f0f6eb0c695a68d9
 +request(Message, Opts) when is_list(Opts) ->
 +    Timeout = proplists:get_value(timeout, Opts, ?REQUEST_TIMEOUT),
 +    Token = erlang:unique_integer(),
-+    ReplyTo = base64:encode(term_to_binary({self(), Token})),
++    ReplyTo = pid_token({self(), Token}),
 +    Envelope = #{type => request, data => Message, reply_to => ReplyTo},
 +    ok = send_raw(iolist_to_binary(json:encode(Envelope, fun encode_arg/2))),
 +    Reply = receive
@@ -1257,6 +1257,9 @@ index 0000000000000000000000000000000000000000..6a4957405418f007f0f6eb0c695a68d9
 +keep_alive(Term) ->
 +    Term.
 +
++pid_token(Term) ->
++    base64:encode(term_to_binary(Term, [local])).
++
 +encode_arg(nil, Encoder) ->
 +    json:encode_value(null, Encoder);
 +encode_arg({'__wasm_tracked_value__', Resource}, Encoder) ->
@@ -1264,7 +1267,7 @@ index 0000000000000000000000000000000000000000..6a4957405418f007f0f6eb0c695a68d9
 +encode_arg({'__wasm_bytes__', Binary}, Encoder) when is_binary(Binary) ->
 +    value_tag(binary, base64:encode(Binary), Encoder);
 +encode_arg(Pid, Encoder) when is_pid(Pid) ->
-+    json:encode_value(#{popcorn_pid => base64:encode(term_to_binary(Pid))}, Encoder);
++    json:encode_value(#{popcorn_pid => pid_token(Pid)}, Encoder);
 +encode_arg(Integer, Encoder) when is_integer(Integer),
 +                                 (Integer > 9007199254740991 orelse Integer < -9007199254740991) ->
 +    value_tag(integer, integer_to_binary(Integer), Encoder);
