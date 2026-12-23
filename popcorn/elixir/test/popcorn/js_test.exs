@@ -129,12 +129,67 @@ defmodule Popcorn.JSTest do
     end
   end
 
+  describe "register_extension/4" do
+    setup :use_fake_bridge
+
+    test "registers the extension's code with its args and opts" do
+      for name <- [:my_lib, "my_lib"] do
+        assert JS.register_extension(name, "f", %{n: 1}, timeout: 10) == :ok
+
+        assert Process.get(:registered_extension) ==
+                 {%{name: name, code: "f", args: %{n: 1}}, [timeout: 10]}
+      end
+
+      assert JS.register_extension(:my_lib, "f") == :ok
+      assert {%{args: %{}}, []} = Process.get(:registered_extension)
+    end
+
+    test "raises Popcorn.JS.Error on a timeout and a JS exception" do
+      e = assert_raise JS.Error, fn -> JS.register_extension(:my_lib, "f", %{mode: :timeout}) end
+      assert e.reason == :timeout
+
+      e = assert_raise JS.Error, fn -> JS.register_extension(:my_lib, "f", %{mode: :js_error}) end
+      assert e.reason == {:js, "TypeError: x"}
+    end
+
+    test "takes an atom or a string name, code and an args map" do
+      for name <- [nil, true, 1] do
+        assert_raise FunctionClauseError, fn -> JS.register_extension(name, "f") end
+      end
+
+      assert_raise FunctionClauseError, fn -> JS.register_extension(:my_lib, :f) end
+      assert_raise FunctionClauseError, fn -> JS.register_extension(:my_lib, "f", []) end
+    end
+  end
+
+  describe "send_extension/2" do
+    setup :use_fake_bridge
+
+    test "sends the message to the extension of the name" do
+      for name <- [:my_lib, "my_lib"] do
+        assert JS.send_extension(name, %{n: 1}) == :ok
+
+        assert Process.get(:sent) == %{
+                 "_popcorn" => %{"t" => "extension", "name" => name, "payload" => %{n: 1}}
+               }
+      end
+    end
+
+    test "takes an atom or a string name" do
+      for name <- [nil, true, 1] do
+        assert_raise FunctionClauseError, fn -> JS.send_extension(name, :message) end
+      end
+    end
+  end
+
   describe "host fallback" do
     test "uses a no-op mock" do
       assert :ok = JS.await_ready(timeout: 10)
       assert {:ok, nil} = JS.run("f", %{n: 1})
       assert is_nil(JS.run!("f", %{n: 1}))
       assert :ok = JS.send(%{hello: "js"})
+      assert :ok = JS.send_extension(:my_lib, %{n: 1})
+      assert :ok = JS.register_extension(:my_lib, "f")
     end
   end
 

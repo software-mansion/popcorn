@@ -14,15 +14,13 @@ import type {
   BeamBootOptions,
   BeamSendPayload,
   BeamTarget,
-  DistConnectionEvent,
-  DistEndpoint,
-  DistNodeEvent,
-  DistTransport,
+  Extension,
   OtpErrorPayload,
   Pid,
   TtySize,
   VmRequest,
 } from "./types";
+import { Extensions } from "./extensions";
 import { base64ToBytes, check, objectWithKeys, unreachable } from "./utils";
 
 export { schedulers, type SchedulerOptions } from "./beam";
@@ -119,13 +117,12 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
   /** Receives BEAM message payloads, including messages sent during startup. */
   onEvent?: (event: PopcornEvent) => void;
   /**
-   * Transport for connecting VM's Erlang distribution to other nodes.
-   * See {@link DistTransport}.
-   *
-   * To connect nodes within one page, you can use `createDistributionRelay`
-   * instead of implementing a transport manually.
+   * The configuration of the extensions that the VM registers, by name: each
+   * {@link Extension} gets its own as {@link ExtensionContext.config}. It can
+   * be any value, functions included, as it doesn't go to the VM. The instance
+   * reads the object's own keys as it's created.
    */
-  distribution?: DistTransport;
+  extensions?: Readonly<Record<string, unknown>>;
   /**
    * Module worker URL.
    *
@@ -152,9 +149,6 @@ const DEFAULT_CALL_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 0x7fffffff;
 const INVALID_TIMEOUT_MSG = `timeoutMs must be an integer between 0 and ${MAX_TIMEOUT_MS}`;
 
-/** The process of the VM's distribution carrier, popcorn_dist. */
-const DIST_ROUTER = "popcorn_dist";
-
 type VmExitReason =
   | { reason: "deinit" }
   | { reason: "abort"; data: string }
@@ -176,6 +170,15 @@ type RunJsActions = {
   trySend: TrySendFn;
 } & GenServer;
 type RunJsFn = (args: AnyValue, actions: RunJsActions) => AnyValue;
+type CreateExtensionFn = (args: AnyValue, context: ExtensionContext) => unknown;
+
+/**
+ * What an {@link Extension}'s function gets next to its `args`. See
+ * `Popcorn.JS.register_extension/4`.
+ */
+export type ExtensionContext = RunJsActions & {
+  readonly config: unknown;
+};
 
 type CallOpts = { timeoutMs?: number; proxy?: string };
 type PendingCall = {
@@ -207,6 +210,15 @@ function assertRunJsFn(value: unknown): asserts value is RunJsFn {
   check(typeof value === "function");
 }
 
+function assertCreateExtensionFn(
+  value: unknown,
+): asserts value is CreateExtensionFn {
+  check(
+    typeof value === "function",
+    "An extension's code must be a function that returns the extension",
+  );
+}
+
 /**
  * A BEAM VM in a browser worker.
  *
@@ -228,10 +240,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
   private requestSeq = 0;
   private settleBoot: ((result: Result<Popcorn<Output>>) => void) | null = null;
   private readonly eventHandlers = new Set<(event: PopcornEvent) => void>();
-  private distNode: string | null = null;
-  private distHandler:
-    | ((event: DistNodeEvent | DistConnectionEvent) => void)
-    | null = null;
+  private readonly extensions: Extensions;
   private readonly pendingSends = new Map<string, PendingSend>();
   private readonly pendingCalls = new Map<string, PendingCall>();
   private readonly readyWaiters: (() => void)[] = [];
@@ -322,6 +331,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     const { maxMemory, ...beam } = opts.beam ?? {};
     this.maxMemoryBytes = resolveMaxMemory(maxMemory);
     this.opts = { ...opts, beam };
+    this.extensions = new Extensions(opts.extensions);
     this.ttySize = { ...ttySize };
     this.onStdout = opts.onStdout;
     this.onStderr = opts.onStderr;
@@ -377,6 +387,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
    *
    * boot() should be only called once. Calling it after VM shuts down
    * is deprecated, create a new instance with {@link init} instead.
+   * It throws if the VM registered an {@link Extension}.
    *
    * @returns This instance. Rejects on failure.
    *
@@ -393,6 +404,10 @@ export class Popcorn<Output extends TtyOutput = "text"> {
 
     const reboot = this.state.status === "closed";
     if (reboot) {
+      check(
+        !this.extensions.used,
+        "An instance whose VM registered extensions can't restart, create a new one with Popcorn.init() instead",
+      );
       console.warn(
         `${LOG_PREFIX} Restarting a stopped instance with boot() is deprecated, create a new one with Popcorn.init() instead`,
       );
@@ -481,12 +496,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
         },
         this.assetsRelay ? [this.assetsRelay.port] : [],
       );
-      try {
-        this.setupDist();
-      } catch (error) {
-        // A transport that fails to set up fails the boot
-        this.deinit({ reason: "error", data: String(error) });
-      }
     });
   }
 
@@ -585,6 +594,10 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     rawTarget: string | Pid,
     payload?: AnyValue,
   ): Promise<Result<null>> {
+    // run/3 code, like an extension's, can send after the VM stops
+    if (this.state.status === "closed") {
+      return { ok: false, error: this.state.error };
+    }
     let target: BeamTarget;
     if (typeof rawTarget === "string" && rawTarget.length > 0) {
       target = { name: rawTarget };
@@ -643,21 +656,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     };
   }
 
-  private setupDist(): void {
-    const transport = this.opts.distribution;
-    if (transport === undefined) return;
-
-    const worker = this.vmWorker;
-    const endpoint: DistEndpoint = Object.freeze({
-      deliver: (event: DistConnectionEvent) => {
-        const message = serializeSendPayload({ name: DIST_ROUTER }, event);
-        // Send directly to worker, so that stale endpoint doesn't send to new worker
-        if (message.ok) sendBridgeReply(worker, message.data);
-      },
-    });
-    this.distHandler = transport(endpoint);
-  }
-
   /**
    * Stops the worker and completes pending sends and calls with `vm:exited`.
    *
@@ -693,11 +691,7 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     this.vmWorker.terminate();
     this.assetsRelay?.close();
     this.assetsRelay = undefined;
-    try {
-      this.handleNodeChange(null);
-    } finally {
-      this.distHandler = null;
-    }
+    this.extensions.stop();
     // we keep onEvent() callbacks across reboots
   }
 
@@ -722,11 +716,8 @@ export class Popcorn<Output extends TtyOutput = "text"> {
           this.completeCall(call.id as string, envelope.payload);
           return;
         }
-        case "dist":
-          this.emitDistEvent(envelope.payload as DistConnectionEvent);
-          return;
-        case "dist_node":
-          this.handleNodeChange(envelope.payload as string | null);
+        case "extension":
+          this.emitExtensionMessage(envelope);
           return;
         default:
           unreachable();
@@ -744,20 +735,10 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     }
   }
 
-  private handleNodeChange(node: string | null): void {
-    const previous = this.distNode;
-    if (node === previous) return;
-    this.distNode = node;
-    if (previous !== null) {
-      this.emitDistEvent({ type: "node_stopped", name: previous });
-    }
-    if (node !== null) {
-      this.emitDistEvent({ type: "node_started", name: node });
-    }
-  }
-
-  private emitDistEvent(event: DistNodeEvent | DistConnectionEvent): void {
-    this.distHandler?.(event);
+  private emitExtensionMessage(envelope: Record<"payload", unknown>): void {
+    const name = objectWithKeys(envelope, ["name"])?.name;
+    check(typeof name === "string");
+    this.extensions.deliver(name, envelope.payload);
   }
 
   private async handleRequest(request: VmRequest): Promise<void> {
@@ -776,6 +757,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     switch (request?.name) {
       case "run_js":
         return await this.runJs(request.args);
+      case "register_extension":
+        this.registerExtension(request.args);
+        return null;
       case "await_ready":
         await this.whenBooted();
         return true;
@@ -864,6 +848,9 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     request: AnyValue,
     opts?: CallOpts,
   ): Promise<Result<AnyValue>> {
+    if (this.state.status === "closed") {
+      return { ok: false, error: this.state.error };
+    }
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
     check(isValidTimeoutMs(timeoutMs), INVALID_TIMEOUT_MSG);
     const proxy = opts?.proxy ?? DEFAULT_PROXY_NAME;
@@ -956,7 +943,31 @@ export class Popcorn<Output extends TtyOutput = "text"> {
     check(typeof run?.code === "string");
     const fn = this.jsWithCurrentEnv(run.code);
     assertRunJsFn(fn);
-    const actions: RunJsActions = {
+    try {
+      return await fn(run.args, this.runJsActions());
+    } catch (error) {
+      if (error instanceof Error) throw error;
+      const misuse = new Error(
+        `JS.run/3 must throw an Error instance. Received: ${String(error)}`,
+      );
+      reportError(misuse);
+      throw misuse;
+    }
+  }
+
+  private registerExtension(request: unknown): void {
+    const registration = objectWithKeys(request, ["name", "code", "args"]);
+    check(typeof registration?.code === "string");
+    const { name, code, args } = registration;
+    const create = this.jsWithCurrentEnv(code);
+    assertCreateExtensionFn(create);
+    this.extensions.register(name, (config) =>
+      create(args, Object.freeze({ ...this.runJsActions(), config })),
+    );
+  }
+
+  private runJsActions(): RunJsActions {
+    return {
       send: async (target, payload) => {
         unwrap(await this.sendBridge(target, payload));
       },
@@ -971,16 +982,6 @@ export class Popcorn<Output extends TtyOutput = "text"> {
       tryCast: (target, payload, opts) =>
         this.castBridge(target, payload, opts),
     };
-    try {
-      return await fn(run.args, actions);
-    } catch (error) {
-      if (error instanceof Error) throw error;
-      const misuse = new Error(
-        `JS.run/3 must throw an Error instance. Received: ${String(error)}`,
-      );
-      reportError(misuse);
-      throw misuse;
-    }
   }
 
   private sendReply(replyTo: Uint8Array, payload: AnyValue): void {

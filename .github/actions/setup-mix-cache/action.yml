@@ -31,7 +31,12 @@ runs:
         set -euo pipefail
         slug="${{ inputs.working-directory }}"
         slug="${slug//\//-}"
-        prefix="${{ runner.os }}-mix-${{ steps.toolchain.outputs.otp }}-${{ steps.toolchain.outputs.elixir }}-${{ inputs.mix-env }}-${slug}"
+        # Bumped to drop the caches' builds, as the key and restore-keys keep
+        # them. Mix recompiles path dependencies, like popcorn, on top of their
+        # builds, and leaves a module whose source was the project's last
+        # Erlang one: v2 drops popcorn's popcorn_dist, now popcorn_extensions'.
+        version=v2
+        prefix="${{ runner.os }}-mix-${version}-${{ steps.toolchain.outputs.otp }}-${{ steps.toolchain.outputs.elixir }}-${{ inputs.mix-env }}-${slug}"
         lock_hash="$(sha256sum "${{ inputs.working-directory }}/mix.lock" | cut -d' ' -f1)"
         if [[ -n "${{ inputs.extra-lockfile }}" ]]; then
           extra_hash="$(sha256sum "${{ inputs.extra-lockfile }}" | cut -d' ' -f1)"

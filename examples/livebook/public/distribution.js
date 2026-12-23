@@ -1,5 +1,5 @@
-// Erlang distribution between the VMs of all the example's tabs, as Popcorn's
-// createDistributionRelay() connects those of one page. Each tab connects its
+// Erlang distribution between the VMs of all the example's tabs, as
+// popcorn_dist's cluster relay connects those of one page. Each tab connects its
 // own VMs, and registers them with distribution-worker.js, a SharedWorker. For
 // a connection to another tab's VM, the worker gives the two tabs the ends of a
 // MessageChannel, so only they see its data: other code of the origin can't
@@ -114,7 +114,7 @@ export function createTabRelay(tab) {
         } else {
           pending.set(connection, { endpoint, events: [] });
           if (broker === null) refuse(connection);
-          else broker.postMessage({ type: "connect", connection, from: event.from, to: event.to });
+          else broker.postMessage({ type: "connect", connection, to: event.to });
         }
         return;
       }
@@ -141,7 +141,7 @@ export function createTabRelay(tab) {
         }
         connections.set(connection, [data.port, peer]);
         attach(data.port, connection, data.tab);
-        peer.deliver({ type: "connect", connection, from: data.from, to: data.to });
+        peer.deliver({ type: "connect", connection, to: data.to });
         return;
       }
       // From this tab's node to another tab's
@@ -170,7 +170,8 @@ export function createTabRelay(tab) {
     broker.postMessage({ type: "tab", tab });
   }
 
-  return (endpoint) => (event) => {
+  // popcorn_dist's transport, for each event of each of this tab's VMs
+  return (event, endpoint) => {
     switch (event.type) {
       case "node_started":
         nodes.set(event.name, endpoint);

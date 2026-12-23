@@ -5,6 +5,8 @@ on:
     branches: ["**"]
     paths:
       - "popcorn/**"
+      # popcorn_extensions, which the e2e tests' app depends on
+      - "extensions/**"
       - "examples/game-of-life/**"
       - "examples/hello-popcorn/**"
       - "examples/iex-wasm/**"

@@ -57,8 +57,21 @@ startup_event("fail") ->
 %% The node connects to a@popcorn before the boot ends, so the handshake needs
 %% messages from it during the boot
 startup_event("dist_connect") ->
+    ok = 'Elixir.PopcornExtensions.Distribution':register(),
     Connected = net_kernel:connect_node('a@popcorn'),
     ok = wasm:send(#{startup_connected => Connected});
+%% An extension that the app registers replies before the boot ends
+startup_event("extension") ->
+    true = register(extension_test, self()),
+    ok = 'Elixir.Popcorn.JS':register_extension(echo, <<"(_args, {send}) => ({
+        onMessage: ({reply_to, echo}) => send(reply_to, {echo}),
+      })">>),
+    ok = 'Elixir.Popcorn.JS':send_extension(echo, #{reply_to => extension_test, echo => booting}),
+    receive
+        {wasm, Echo} -> ok = wasm:send(#{startup_echo => Echo})
+    after 10000 ->
+        error(no_echo)
+    end;
 startup_event("await_ready_timeout") ->
     {error, timeout} = 'Elixir.Popcorn.JS':await_ready([{timeout, 0}]),
     ok = wasm:send(#{await_ready_timeout => true});

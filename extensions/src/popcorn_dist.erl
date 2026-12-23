@@ -1,10 +1,13 @@
 %% Erlang distribution over Popcorn's JavaScript bridge. Vibecoded.
-%% Sends distribution events using `wasm:send/1` and expects to receive
-%% `{wasm, Event}`. The events are:
+%% Sends distribution events using `Popcorn.JS.send_extension/2` and expects to
+%% receive `{wasm, Event}`. The events are:
 %%
-%%   #{type => connect, connection, from, to}    node From opens a connection to To
+%%   #{type => connect, connection, to}          opens a connection to node To
 %%   #{type => message, connection, data}        data on the connection
 %%   #{type => disconnect, connection}           the connection is closed
+%%
+%% The router also tells the extension the node's name, as
+%% #{type => node, name => Node}, with null once distribution stops.
 %%
 
 -module(popcorn_dist).
@@ -12,6 +15,7 @@
 -export([listen/2, accept/1, accept_connection/5, setup/5, close/1, select/1,
          is_node_name/1, address/0]).
 -export([setopts/2, getopts/2]).
+-export([register_extension/0]).
 
 %% Internal exports
 -export([router_init/0, accept_loop/1, do_accept/6, do_setup/6, controller_init/2,
@@ -20,13 +24,31 @@
 -include_lib("kernel/include/net_address.hrl").
 -include_lib("kernel/include/dist.hrl").
 -include_lib("kernel/include/dist_util.hrl").
+-include_lib("kernel/include/logger.hrl").
 
 -define(ROUTER, popcorn_dist).
+-define(EXTENSION, popcorn_dist).
 -define(FAMILY, popcorn).
 -define(PROTOCOL, popcorn).
 
 %% As in gen_tcp_dist: no lingering signal binaries
 -define(SPAWN_OPTS, [{message_queue_data, off_heap}, {fullsweep_after, 0}]).
+
+%% ------------------------------------------------------------------
+%% The extension
+%% ------------------------------------------------------------------
+
+%% Registers the extension, once: registering it again does nothing. Raises
+%% Popcorn.JS.Error if the registration fails, such as when the page's
+%% transport isn't a function, in the caller rather than in the router.
+%% Distribution can start before, as when kernel starts it as the VM boots, and
+%% then the router announces the node as the extension registers. The node
+%% connects to others only once the extension is registered.
+register_extension() ->
+    case call(start_router(), register_extension) of
+        ok -> ok;
+        {error, Error} -> error(Error)
+    end.
 
 %% ------------------------------------------------------------------
 %% Distribution module API
@@ -75,7 +97,7 @@ accept_loop(Kernel) ->
                     %% The transport may have closed the connection meanwhile,
                     %% taking the controller down: then the handshake fails at
                     %% once, rather than waiting for this
-                    try call_ctrl(Ctrl, {supervisor, Pid})
+                    try call(Ctrl, {supervisor, Pid})
                     catch exit:{?MODULE, _Reason} -> ok
                     end,
                     Pid ! {self(), controller};
@@ -117,13 +139,22 @@ setup(Node, Type, MyNode, LongOrShortNames, SetupTime) ->
               dist_util:net_ticker_spawn_options()).
 
 do_setup(Kernel, Node, Type, MyNode, _LongOrShortNames, SetupTime) ->
+    %% Fails at once, rather than when the setup times out
+    case call_router(extension) of
+        true ->
+            ok;
+        false ->
+            ?LOG_WARNING("~p can't connect to ~p, as popcorn_dist's extension isn't "
+                         "registered: see PopcornExtensions.Distribution.register/0",
+                         [MyNode, Node]),
+            ?shutdown2(Node, extension_not_registered)
+    end,
     Timer = dist_util:start_timer(SetupTime),
     Connection = new_connection(),
     {Ctrl, Reader} = spawn_connection(Connection),
-    call_ctrl(Ctrl, {supervisor, self()}),
+    call(Ctrl, {supervisor, self()}),
     ok = call_router({route, Connection, Ctrl, Reader}),
-    to_js(#{type => connect, connection => Connection,
-            from => atom_to_binary(MyNode), to => atom_to_binary(Node)}),
+    to_js(#{type => connect, connection => Connection, to => atom_to_binary(Node)}),
     HSData = (hs_data(Ctrl))#hs_data{kernel_pid = Kernel,
                                      other_node = Node,
                                      this_node = MyNode,
@@ -143,23 +174,32 @@ getopts(_Router, _Opts) -> {ok, []}.
 %% each connection to the processes handling it
 %% ------------------------------------------------------------------
 
+%% Both net_kernel and the process that registers the extension start it, so
+%% one of them may lose the race to register its name
 start_router() ->
     case whereis(?ROUTER) of
         undefined ->
             Self = self(),
-            Pid = spawn(fun() ->
-                            true = register(?ROUTER, self()),
-                            Self ! {?ROUTER, started},
-                            router_init()
-                        end),
-            receive {?ROUTER, started} -> Pid end;
+            {Pid, Ref} = spawn_monitor(fun() ->
+                                           true = register(?ROUTER, self()),
+                                           Self ! {?ROUTER, started},
+                                           router_init()
+                                       end),
+            receive
+                {?ROUTER, started} ->
+                    demonitor(Ref, [flush]),
+                    Pid;
+                {'DOWN', Ref, process, Pid, _Reason} ->
+                    start_router()
+            end;
         Pid ->
             Pid
     end.
 
 router_init() ->
     process_flag(trap_exit, true),
-    router(#{kernel => undefined, acceptor => undefined, connections => #{}}).
+    router(#{kernel => undefined, acceptor => undefined, connections => #{},
+             extension => false}).
 
 router(State) ->
     receive
@@ -167,19 +207,30 @@ router(State) ->
         %% order, and it watches net_kernel, which runs the node
         {accepting, Kernel, Node, Acceptor} ->
             State1 = watch_kernel(Kernel, State),
-            announce_node(Node),
+            announce_node(Node, State1),
             router(State1#{acceptor := Acceptor});
 
         {connecting, Kernel, Node} ->
             State1 = watch_kernel(Kernel, State),
-            announce_node(Node),
+            announce_node(Node, State1),
             router(State1);
 
         {named, Node} ->
             case State of
-                #{kernel := {_, _}} -> announce_node(Node);
+                #{kernel := {_, _}} -> announce_node(Node, State);
                 #{} -> ok
             end,
+            router(State);
+
+        %% The router registers the extension, as the extension sends to the
+        %% router's pid
+        {Ref, From, register_extension} ->
+            {Result, State1} = install_extension(State),
+            From ! {Ref, Result},
+            router(State1);
+
+        {Ref, From, extension} ->
+            From ! {Ref, maps:get(extension, State)},
             router(State);
 
         {wasm, Event} ->
@@ -199,7 +250,7 @@ router(State) ->
 
 %% Distribution stopped, as net_kernel stopped
 down(Ref, State = #{kernel := {_Kernel, Ref}}) ->
-    announce(null),
+    announce(null, State),
     State#{kernel := undefined, acceptor := undefined};
 %% A connection is down, which the other end learns from JavaScript. The
 %% reader is linked to the controller, unless the controller died before it
@@ -260,17 +311,39 @@ watch_kernel(Kernel, State = #{kernel := Previous}) ->
     case Previous of
         {_, PreviousRef} ->
             demonitor(PreviousRef, [flush]),
-            announce(null);
+            announce(null, State);
         undefined ->
             ok
     end,
     State#{kernel := {Kernel, monitor(process, Kernel)}, acceptor := undefined}.
 
+%% The router announces nothing until the extension is registered, as there's
+%% nothing to announce to yet, and then it announces the node, if distribution
+%% runs. Until then, the node has no connections, as their setups fail.
+install_extension(State = #{extension := true}) ->
+    {ok, State};
+install_extension(State) ->
+    Path = filename:join(code:priv_dir(popcorn_extensions), "popcorn_dist.js"),
+    {ok, Code} = file:read_file(Path),
+    try 'Elixir.Popcorn.JS':register_extension(?EXTENSION, Code, #{router => self()}) of
+        ok ->
+            State1 = State#{extension := true},
+            case State1 of
+                #{kernel := {_, _}} -> announce_node(node(), State1);
+                #{} -> ok
+            end,
+            {ok, State1}
+    catch
+        %% For the caller to raise, rather than the router
+        error:#{'__struct__' := 'Elixir.Popcorn.JS.Error'} = Error ->
+            {{error, Error}, State}
+    end.
+
 %% A dynamic name, undefined@Host, isn't the node's
-announce_node(Node) ->
+announce_node(Node, State) ->
     case atom_to_list(Node) of
         "undefined@" ++ _ -> ok;
-        _ -> announce(Node)
+        _ -> announce(Node, State)
     end.
 
 watch(Connection, Ctrl, Reader, State = #{connections := Connections}) ->
@@ -451,22 +524,19 @@ death_row() ->
 %% Reads go to the reader. Asking the controller for it also fails the
 %% handshake at once, if the controller is gone.
 hs_data(Ctrl) ->
-    Reader = call_ctrl(Ctrl, reader),
-    #hs_data{f_send = fun(C, Packet) -> call_ctrl(C, {send, Packet}) end,
+    Reader = call(Ctrl, reader),
+    #hs_data{f_send = fun(C, Packet) -> call(C, {send, Packet}) end,
              f_recv = fun(_C, Length, Timeout) -> call(Reader, {recv, Length, Timeout}) end,
-             f_setopts_pre_nodeup = fun(C) -> call_ctrl(C, pre_nodeup) end,
-             f_setopts_post_nodeup = fun(C) -> call_ctrl(C, post_nodeup) end,
-             f_getll = fun(C) -> call_ctrl(C, getll) end,
+             f_setopts_pre_nodeup = fun(C) -> call(C, pre_nodeup) end,
+             f_setopts_post_nodeup = fun(C) -> call(C, post_nodeup) end,
+             f_getll = fun(C) -> call(C, getll) end,
              f_handshake_complete = fun(C, Node, DHandle) ->
-                                            call_ctrl(C, {handshake_complete, Node, DHandle})
+                                            call(C, {handshake_complete, Node, DHandle})
                                     end,
-             f_address = fun(C, Node) -> call_ctrl(C, {address, Node}) end,
+             f_address = fun(C, Node) -> call(C, {address, Node}) end,
              mf_tick = fun(C) -> C ! tick end,
              mf_setopts = fun(_C, _Opts) -> ok end,
              mf_getopts = fun(_C, _Opts) -> {ok, []} end}.
-
-call_ctrl(Ctrl, Request) ->
-    call(Ctrl, Request).
 
 call(Pid, Request) ->
     Ref = monitor(process, Pid),
@@ -488,11 +558,13 @@ packet(Data) ->
     [<<(iolist_size(Data)):32>>, Data].
 
 to_js(Event) ->
-    wasm:send(#{'_popcorn' => #{t => dist, payload => Event}}).
+    'Elixir.Popcorn.JS':send_extension(?EXTENSION, Event).
 
 %% This instance's node name, or null when distribution stops
-announce(Node) ->
-    wasm:send(#{'_popcorn' => #{t => dist_node, payload => Node}}).
+announce(Node, #{extension := true}) ->
+    to_js(#{type => node, name => Node});
+announce(_Node, #{extension := false}) ->
+    ok.
 
 %% Random rather than sequential, so that a rebooted node doesn't reuse the
 %% connections its peers still have

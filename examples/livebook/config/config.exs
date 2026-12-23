@@ -3,9 +3,7 @@ import Config
 # Popcorn evaluates only this file, and the browser can read all of it. These are
 # the settings Livebook's own config and `Livebook.config_runtime/0` would make.
 
-config :popcorn,
-  distribution: true,
-  exclude_priv: [{:livebook, "static"}]
+config :popcorn, exclude_priv: [{:livebook, "static"}]
 
 # Each notebook runs in a VM of its own, which the page boots
 runtime = %{__struct__: LivebookWasm.Runtime, node: nil, server_pid: nil}

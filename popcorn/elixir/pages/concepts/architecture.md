@@ -42,3 +42,9 @@ All messages (GenServer or not) still always pass through a single `:wasm` modul
 
 Popcorn introduces `TrackedValue` handles for JavaScript values, allowing them to be passed to Elixir. JavaScript keeps the values in a map, and entries in it are keyed by handles (they're treated specially during serialization). We also allow attaching a cleanup function to the `TrackedValue` which is run after the VM loses the handle (garbage collected). The cleanup runs asynchronously.
 We also have `Pid` values which are terms accessible from JavaScript. They're used for specifying the target process in `send()`, `call()`, and `cast()`. See ["Sharing values across languages"](values.md) for the other supported value types.
+
+## Extensions
+
+Popcorn extensions allow registering a piece of JS code from Elixir code and communicating with it directly.
+They're especially useful for building libraries on top of Popcorn. See [Popcorn.JS#Extensions](Popcorn.JS.html#module-extensions) for details. `popcorn_extensions` package provides some useful, ready-to-use
+extensions, like distribution support.

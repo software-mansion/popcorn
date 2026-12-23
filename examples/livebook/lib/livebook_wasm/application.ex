@@ -15,6 +15,7 @@ defmodule LivebookWasm.Application do
     # Each tab's, which the notebooks' VMs get too: tabs' VMs can connect to
     # each other's, see public/distribution.js
     Application.put_env(:livebook, :cookie, Livebook.Utils.random_cookie())
+    PopcornExtensions.Distribution.register()
     {:ok, _apps} = Application.ensure_all_started(:livebook)
     star_examples()
     plug = {LivebookWasm.Plug, plug: LivebookWeb.Endpoint}

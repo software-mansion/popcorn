@@ -29,15 +29,16 @@ onconnect = ({ ports: [port] }) => {
         if (nodes.get(data.name)?.port === port) nodes.delete(data.name);
         return;
       case "connect": {
-        const { connection, from, to } = data;
+        const { connection, to } = data;
         const target = nodes.get(to);
-        // Only between the tab's own node and another tab's
-        if (nodes.get(from)?.port !== port || target === undefined || target.port === port) {
+        // Only to another tab's node. The handshake tells it the node that
+        // connects, which needs the node's cookie.
+        if (target === undefined || target.port === port) {
           port.postMessage({ type: "refused", connection });
           return;
         }
         const { port1, port2 } = new MessageChannel();
-        target.port.postMessage({ type: "connect", connection, from, to, tab, port: port1 }, [port1]);
+        target.port.postMessage({ type: "connect", connection, to, tab, port: port1 }, [port1]);
         port.postMessage({ type: "connected", connection, tab: target.tab, port: port2 }, [port2]);
         return;
       }

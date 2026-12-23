@@ -26,7 +26,10 @@ defmodule NotebookVM.MixProject do
   end
 
   defp deps do
-    [{:popcorn, path: "../../../popcorn/elixir"}]
+    [
+      {:popcorn, path: "../../../popcorn/elixir"},
+      {:popcorn_extensions, path: "../../../extensions"}
+    ]
   end
 
   defp aliases do

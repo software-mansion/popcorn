@@ -16,59 +16,34 @@ declare const pidBrand: unique symbol;
 export type Pid = { readonly [pidBrand]: true };
 
 /**
- * An event of an Erlang distribution connection between two nodes:
- *
- * - `connect` - opens a new connection between two nodes,
- * - `message` - piece of data for the other end of the connection,
- * - `disconnect` - removes the connection
- *
- * All these events must be forwarded to the other end of the connection.
- * If they can no longer be forwarded, the connection should be removed
- * by sending a `disconnect` event to each end, if possible.
+ * JavaScript that the VM's code registers by name and sends messages to. See
+ * [Extensions](Popcorn.JS.html#module-extensions) in `Popcorn.JS`.
  */
-export type DistConnectionEvent =
-  | { type: "connect"; connection: string; from: string; to: string }
-  | { type: "message"; connection: string; data: Uint8Array }
-  | { type: "disconnect"; connection: string };
-
-/**
- * Indicates Erlang distribution node change:
- * - `node_started` - new node is ready to send/receive `DistConnectionEvent`s,
- * - `node_stopped` - node is terminated or left the cluster - all its connections
- *                    should be disconnected
- */
-export type DistNodeEvent = {
-  type: "node_started" | "node_stopped";
-  name: string;
+export type Extension = {
+  readonly onMessage?: (message: AnyValue) => void;
+  readonly onStop?: () => void;
 };
 
-export type DistEndpoint = {
+/**
+ * Values that the extensions of several Popcorn instances share, as the page
+ * passes the state to each of them in their configuration. Each VM runs its
+ * extension's code anew, so the state is where the runs find the same values.
+ *
+ * A state is meant for one extension: extensions that share one could use the
+ * same keys. Create it with `extensionSharedState()`.
+ */
+export type ExtensionSharedState = {
   /**
-   * Delivers a {@link DistConnectionEvent} from the other end of the
-   * connection, or `disconnect` when the other end is gone.
-   *
-   * Code that can call it can connect to the VM, only the distribution
-   * cookie protects it. It stops delivering when the VM shuts down.
+   * The settings that the page created the state with, or `undefined`. They
+   * are the same for all the instances, unlike the extension's configuration,
+   * and only the extension interprets them.
    */
-  readonly deliver: (event: DistConnectionEvent) => void;
+  readonly options: unknown;
+  /**
+   * Returns the value under `key`, which `create` makes the first time.
+   */
+  readonly get: <T>(key: string, create: () => T) => T;
 };
-
-/**
- * Accepts {@link DistEndpoint} and returns function - a handler for
- * distribution events sent by the VM. Popcorn calls it each time the VM
- * boots, with a new endpoint.
- *
- * The events are the following:
- * - {@link DistNodeEvent} - tells when a node starts or stops,
- * - {@link DistConnectionEvent} - should be forwarded between nodes via their
- *   {@link DistEndpoint}s.
- *
- * See documentation for {@link DistEndpoint}, {@link DistNodeEvent}
- * and {@link DistConnectionEvent} for details.
- */
-export type DistTransport = (
-  endpoint: DistEndpoint,
-) => (event: DistNodeEvent | DistConnectionEvent) => void;
 
 /** Internal wire target. The public `send` accepts `string | Pid` instead. */
 export type BeamTarget = { name: string } | { pid: Uint8Array };
