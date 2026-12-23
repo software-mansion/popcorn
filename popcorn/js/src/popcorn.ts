@@ -49,51 +49,53 @@ type OutputChunk<Output extends TtyOutput> = Output extends "bytes"
 
 /** Browser VM configuration. */
 export type PopcornOpts<Output extends TtyOutput = "text"> = {
-  beam?: Pick<BeamBootOptions, "emulatorArgs" | "extraArgs" | "env"> & {
+  readonly beam?: Readonly<
+    Pick<BeamBootOptions, "emulatorArgs" | "extraArgs" | "env">
+  > & {
     /**
      * Maximum Wasm linear memory by platform. Omitted keys default to
      * mobile: "256M", desktop: "2G". M and G mean MiB and GiB.
      * Limits must be in 64 KiB increments between 64 MiB and 2 GiB.
      */
-    maxMemory?: MemoryLimits;
+    readonly maxMemory?: Readonly<MemoryLimits>;
     /**
      * Asset directory URL.
      *
      * Must end with `/`. Defaults to `otp/` next to the worker.
      */
-    otpAssetsRoot?: string;
+    readonly otpAssetsRoot?: string;
     /**
      * Looks up the runtime and tarballs in Cross-Origin Storage by hash, and
      * stores downloaded responses in the background. Has no effect without
      * `navigator.crossOriginStorage` support. Defaults to `true`.
      */
-    crossOriginStorage?: boolean;
+    readonly crossOriginStorage?: boolean;
   };
-  tty?: {
+  readonly tty?: {
     /** Initial terminal size. Defaults to 80 columns and 24 rows. */
-    size?: TtySize;
+    readonly size?: Readonly<TtySize>;
     /** Output callback format. Defaults to `text` with streamed UTF-8 decoding. Use `bytes` for raw chunks. */
-    output?: Output;
+    readonly output?: Output;
   };
-  timeoutsMs?: {
+  readonly timeoutsMs?: {
     /**
      * Maximum wait for the VM bridge after assets finish downloading.
      *
      * Defaults to 10 000 ms.
      */
-    boot?: number;
+    readonly boot?: number;
     /**
      * Maximum wait for entrypoint startup after bridge readiness.
      *
      * Defaults to 60 000 ms.
      */
-    appStartup?: number;
+    readonly appStartup?: number;
     /**
      * Maximum wait for a send resolving its process target.
      *
      * Defaults to 5 000 ms.
      */
-    send?: number;
+    readonly send?: number;
   };
 
   /**
@@ -102,22 +104,22 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
    * Defaults to `console.log`.
    * Receives `Uint8Array` when `tty.output` is "bytes", and `string` otherwise.
    */
-  onStdout?: (chunk: OutputChunk<Output>) => void;
+  readonly onStdout?: (chunk: OutputChunk<Output>) => void;
   /**
    * Receives stderr.
    *
    * Defaults to `console.error`.
    * Receives `Uint8Array` when `tty.output` is "bytes", and `string` otherwise.
    */
-  onStderr?: (chunk: OutputChunk<Output>) => void;
+  readonly onStderr?: (chunk: OutputChunk<Output>) => void;
   /**
    * Receives VM errors and exits before shutdown.
    *
    * Defaults to console output.
    */
-  onError?: (event: OtpErrorPayload) => void;
+  readonly onError?: (event: OtpErrorPayload) => void;
   /** Receives BEAM message payloads, including messages sent during startup. */
-  onEvent?: (event: PopcornEvent) => void;
+  readonly onEvent?: (event: PopcornEvent) => void;
   /**
    * Transport for connecting VM's Erlang distribution to other nodes.
    * See {@link DistTransport}.
@@ -125,13 +127,13 @@ export type PopcornOpts<Output extends TtyOutput = "text"> = {
    * To connect nodes within one page, you can use `createDistributionRelay`
    * instead of implementing a transport manually.
    */
-  distribution?: DistTransport;
+  readonly distribution?: DistTransport;
   /**
    * Module worker URL.
    *
    * Defaults to the worker included with the package.
    */
-  workerUrl?: string | URL;
+  readonly workerUrl?: string | URL;
 };
 
 type ResolvedTimeouts = Required<NonNullable<PopcornOpts["timeoutsMs"]>>;
