@@ -10,7 +10,6 @@
 !popcorn/out/
 !popcorn/js/
 !popcorn/elixir/
-# popcorn_extensions, which the example depends on
 !extensions/
 !examples/livebook/
 !docker/popbook.nginx.conf
