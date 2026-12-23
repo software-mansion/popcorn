@@ -9,6 +9,7 @@ on:
       - "language-tour/**"
       - "examples/local-lv-burrito/**"
       - "examples/livebook/**"
+      - "extensions/**"
       - "local-live-view/**"
       - "popcorn/elixir/**"
       - "popcorn/js/**"
