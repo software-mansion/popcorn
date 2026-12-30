@@ -648,6 +648,7 @@
       async function handleRuntime({ livebook_runtime: action, node, cookie, pid }) {
         if (action === "start") {
           const t0 = performance.now();
+          let booted = false;
           const runtime = Popcorn.init({
             extensions: { popcorn_dist: { transport: relay } },
             timeoutsMs,
@@ -657,12 +658,20 @@
               emulatorArgs: schedulers({ base: 2, dirtyCpu: 1, dirtyIo: 1 }),
               extraArgs: ["-name", node, "-setcookie", cookie],
             },
+            // Its exits, as Popcorn logs them by default. Failing to boot
+            // rejects Popcorn.init, reported below.
+            onError: (payload) => {
+              const log = payload.kind === "exit" ? console.info : console.error;
+              log(`[shell] Runtime VM ${node} ${payload.kind}:`, payload.data);
+              if (booted) reportVmCrash("notebook", payload);
+            },
           });
           runtimes.set(node, runtime);
           notebookVms.booting++;
           showNotebookVms();
           try {
             await runtime;
+            booted = true;
             notebookVms.running++;
             console.log(`[shell] Runtime VM ${node} booted in ${Math.round(performance.now() - t0)} ms`);
             reportBoot("notebook", performance.now() - t0);

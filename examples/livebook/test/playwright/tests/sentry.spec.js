@@ -152,6 +152,46 @@ test("a socket handler that crashes is reported", async () => {
   expect(report.contexts.socket.code).toBe(1011);
 });
 
+// A notebook's code can crash its VM, and set its message, which isn't
+// reported, unless it says that the VM ran out of memory
+test("a notebook's VM's crashes are reported without the notebook's data", async () => {
+  const crashes = () =>
+    events.filter(
+      (event) =>
+        event.tags?.vm === "notebook" && !event.message?.endsWith(" booted"),
+    );
+  await run(`System.halt("the notebook's secret")`);
+  await expect.poll(() => crashes().length).toBe(1);
+  expect(crashes()[0]).toMatchObject({
+    message: "A notebook's VM exited with an error",
+    level: "warning",
+    tags: { exit: "error" },
+  });
+
+  // Evaluating starts another VM, whose binaries fill its 2 GB
+  await run("{:filling, node()}");
+  await expect(
+    cell()
+      .locator("[data-el-outputs-container]")
+      .getByText(":filling")
+      .filter({ visible: true })
+      .first(),
+  ).toBeVisible({ timeout: 120_000 });
+  await run(`for _ <- 1..5, do: :binary.copy("x", 500_000_000)`);
+  await expect.poll(() => crashes().length).toBe(2);
+  expect(crashes()[1]).toMatchObject({
+    message: "A notebook's VM ran out of memory",
+    level: "warning",
+    tags: {
+      exit: "error",
+      exit_reason: expect.stringMatching(
+        /^\w+: Cannot allocate \d+ bytes of memory \(of type "binary"\)\.$/,
+      ),
+    },
+  });
+  expect(JSON.stringify(events)).not.toContain("secret");
+});
+
 // As with JavaScript optimization turned off, see livebook.spec.js
 test("a browser that lacks WebAssembly is reported as unsupported", async () => {
   const unsupported = await context.newPage();
@@ -168,8 +208,7 @@ test("a browser that lacks WebAssembly is reported as unsupported", async () => 
   }
 });
 
-const retries = () =>
-  reports("Livebook's VM's files didn't load, retrying");
+const retries = () => reports("Livebook's VM's files didn't load, retrying");
 
 // A VM that fails to boot, with the error's message: the VM exits, as an
 // application that fails to start does, here kernel with an invalid setting,
@@ -233,10 +272,15 @@ for (const [name, tag, fail, error, retried] of [
     failing.on("pageerror", (error) => errors.push(error.message));
     await fail(failing);
     const message = `Livebook's VM didn't boot: ${tag}`;
-    const before = { failures: reports(message).length, retries: retries().length };
+    const before = {
+      failures: reports(message).length,
+      retries: retries().length,
+    };
     try {
       await failing.goto("/");
-      await expect.poll(() => reports(message).length).toBe(before.failures + 1);
+      await expect
+        .poll(() => reports(message).length)
+        .toBe(before.failures + 1);
       const report = reports(message).at(-1);
       expect(report.level).toBe("error");
       expect(report.contexts.boot.message).toContain(error);
