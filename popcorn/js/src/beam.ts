@@ -124,6 +124,17 @@ async function boot(
       state.isVmReady = false;
       emit({ type: "otp:error", payload });
     };
+    self.addEventListener("error", (event) => {
+      event.preventDefault();
+      if (event.error instanceof Error) console.error(event.error);
+      const source: unknown =
+        event.error instanceof Event ? event.error : event;
+      const message = source instanceof ErrorEvent ? source.message : null;
+      emitError?.({
+        kind: "error",
+        data: message || "A VM thread's worker failed",
+      });
+    });
     const moduleConfig: Partial<EmscriptenModule> = {
       ...wasm,
       print: (text) => emit({ type: "otp:stdout", payload: UTF8.encode(text) }),

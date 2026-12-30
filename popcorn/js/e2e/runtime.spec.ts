@@ -51,7 +51,9 @@ test.describe("boot", () => {
     await page.route(`${assetsRoot}**`, async (route) => {
       const path = route.request().url().slice(assetsRoot.length);
       requests.push(path);
-      const response = await route.fetch({ url: new URL(path, sourceRoot).href });
+      const response = await route.fetch({
+        url: new URL(path, sourceRoot).href,
+      });
       await route.fulfill({
         response,
         headers: {
@@ -757,6 +759,86 @@ test.describe("boot", () => {
     expect(result.errors).toEqual([{ kind: "error", data: diagnostic }]);
   });
 
+  // A VM thread's error is the VM's, with the thread's message, and not the
+  // page's: the browser passes it on to the VM's worker, where Emscripten also
+  // throws it again, as "[object ErrorEvent]"
+  test("VM thread error", async ({ otp, page }) => {
+    const pageErrors = await page.evaluateHandle(() => {
+      const messages: string[] = [];
+      window.addEventListener("error", (event) => messages.push(event.message));
+      return messages;
+    });
+    // The threads' workers, whose requests the page doesn't route, run a
+    // script that throws instead of the VM's
+    const thread = `
+      const thread = URL.createObjectURL(
+        new Blob(['throw new RangeError("Out of memory");'], { type: "text/javascript" }),
+      );
+      globalThis.Worker = class extends Worker {
+        constructor(url, options) {
+          super(options?.name === "em-pthread" ? thread : url, options);
+        }
+      };
+    `;
+    await page.route(/\/beam\.emu\.[^/]*\.mjs$/, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: thread + (await response.text()) });
+    });
+
+    const data = "Uncaught RangeError: Out of memory";
+    const boot = await otp.tryBoot({ beam: { crossOriginStorage: false } });
+    expect(boot).toEqual({
+      ok: false,
+      error: { t: "vm:exited", data: { reason: "error", data } },
+    });
+    expect(otp.errors).toEqual([{ kind: "error", data }]);
+    expect(await pageErrors.jsonValue()).toEqual([]);
+  });
+
+  // An error of the VM's worker's own is the VM's too, and logged, as the
+  // browser doesn't log it
+  test("VM worker error", async ({ otp, page }) => {
+    const pageErrors = await page.evaluateHandle(() => {
+      const messages: string[] = [];
+      window.addEventListener("error", (event) => messages.push(event.message));
+      return messages;
+    });
+    const logs: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") logs.push(message.text());
+    });
+    // Throws as the VM starts its threads, when the worker handles errors
+    const failure = `
+      globalThis.Worker = class extends Worker {
+        constructor(url, options) {
+          super(url, options);
+          setTimeout(() => {
+            throw new TypeError("worker failure");
+          });
+        }
+      };
+    `;
+    await page.route(/\/beam\.emu\.[^/]*\.mjs$/, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body: failure + (await response.text()),
+      });
+    });
+
+    const data = "Uncaught TypeError: worker failure";
+    const boot = await otp.tryBoot({ beam: { crossOriginStorage: false } });
+    expect(boot).toEqual({
+      ok: false,
+      error: { t: "vm:exited", data: { reason: "error", data } },
+    });
+    expect(otp.errors).toEqual([{ kind: "error", data }]);
+    expect(await pageErrors.jsonValue()).toEqual([]);
+    await expect
+      .poll(() => logs.some((log) => log.includes("TypeError: worker failure")))
+      .toBe(true);
+  });
+
   test("worker dispatcher rejection", async ({ page }) => {
     const started = page.waitForEvent("worker");
     const instance = await page.evaluateHandle(() => new window.Popcorn());
@@ -1106,7 +1188,9 @@ test.describe("lifecycle", () => {
     // Restarting is deprecated
     expect(result.warningsAfterFirstBoot).toBe(0);
     expect(result.warnings).toEqual([
-      expect.stringContaining("Restarting a stopped instance with boot() is deprecated"),
+      expect.stringContaining(
+        "Restarting a stopped instance with boot() is deprecated",
+      ),
     ]);
   });
 });
